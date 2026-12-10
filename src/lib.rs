@@ -29,12 +29,12 @@ extern crate alloc;
 
 use core::panic::PanicInfo;
 
-/// Kernel version: 20 phrases complete.
-pub const VERSION: &str = "0.1.0";
+/// Kernel version, bumped with every phrase.
+pub const VERSION: &str = "0.0.21";
 
-/// The twenty phrases this kernel was built with, one per commit, in
-/// order. Booting logs them; `phrases` lists them in the shell.
-pub const PHRASES: [(&str, &str); 20] = [
+/// The phrases this kernel was built with, one per commit, in order.
+/// Booting logs them; `phrases` lists them in the shell.
+pub const PHRASES: [(&str, &str); 21] = [
     ("01", "Every OS begins as a program that refuses to crash."),
     ("02", "If you can write one byte to a screen, you can write a line."),
     ("03", "The serial port is the kernel's window into the world."),
@@ -55,6 +55,7 @@ pub const PHRASES: [(&str, &str); 20] = [
     ("18", "Graceful exits are part of the contract."),
     ("19", "Booting should tell the story of how the machine got there."),
     ("20", "Software is a journey, not a monument."),
+    ("21", "A kernel that can wait can schedule."),
 ];
 
 /// Brings the kernel to a state where CPU exceptions and hardware

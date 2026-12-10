@@ -65,6 +65,15 @@ pub fn ticks() -> u64 {
 /// Approximate PIT frequency (Hz) set by the BIOS: 1.193182 MHz / 65536.
 pub const TICKS_PER_SECOND: f64 = 18.2065;
 
+/// Sleeps for at least `ms` milliseconds by halting between timer ticks
+/// (real power saving while waiting).
+pub fn sleep_ms(ms: u64) {
+    let target = ticks() + ((ms as f64 * TICKS_PER_SECOND / 1000.0).ceil() as u64).max(1);
+    while ticks() < target {
+        x86_64::instructions::hlt();
+    }
+}
+
 /// A breakpoint (`int3`) is a debugging aid, not a crash.
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("EXCEPTION: BREAKPOINT\n{:#?}", stack_frame);
@@ -137,4 +146,12 @@ fn test_timer_ticks_advance() {
         }
     }
     panic!("timer did not tick");
+}
+
+#[test_case]
+fn test_sleep_ms_advances_ticks() {
+    let before = ticks();
+    sleep_ms(120); // ~2-3 ticks at 18.2 Hz
+    let after = ticks();
+    assert!(after > before, "sleep must span at least one timer tick");
 }

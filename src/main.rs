@@ -1,9 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 19/20: "Booting should tell the story of how the machine got
-//! there."
-//! The boot log now tells the story: every phrase, in order, over serial;
-//! the shell can replay it with `phrases`.
+//! The kernel grows one phrase per commit; the banner at boot always
+//! shows the latest phrase, and the PHRASES table in lib.rs is the log.
 
 #![no_std]
 #![no_main]
@@ -27,20 +25,21 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     unsafe { rustix::mem::record_memory_map(boot_info) };
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
     rustix::proc::init();
-    serial_println!("Rustix v{} (phrase 19/20) boot log", rustix::VERSION);
-    serial_println!("phrase: \"Booting should tell the story of how the machine got there.\"");
-    serial_println!(
-        "booted at {} UTC",
-        rustix::rtc::datetime().as_string()
-    );
+
+    // The banner always shows the latest phrase: the kernel's identity is
+    // its own build history.
+    let (num, phrase) = rustix::PHRASES.last().copied().unwrap_or(("00", "unknown"));
+    serial_println!("Rustix v{} (phrase {}/{}) boot log", rustix::VERSION, num, rustix::PHRASES.len());
+    serial_println!("phrase: \"{}\"", phrase);
+    serial_println!("booted at {} UTC", rustix::rtc::datetime().as_string());
     serial_println!("--- how this kernel was built, one phrase per commit ---");
-    for (num, text) in rustix::PHRASES {
-        serial_println!("[phrase {}] {}", num, text);
+    for (n, text) in rustix::PHRASES {
+        serial_println!("[phrase {}] {}", n, text);
     }
     serial_println!("---------------------------------------------------------");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v{} (phrase 19/20)", rustix::VERSION);
-    println!("\"Booting should tell the story of how the machine got there.\"");
+    println!("Rustix v{} (phrase {} of {})", rustix::VERSION, num, rustix::PHRASES.len());
+    println!("\"{}\"", phrase);
     println!();
     println!("  Welcome to Rustix - a tiny operating system in Rust.");
     println!("  Heap online, keyboard live, filesystem mounted, clock ticking.");

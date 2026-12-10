@@ -98,6 +98,14 @@ impl Shell {
                 let secs = ticks as f64 / crate::interrupts::TICKS_PER_SECOND;
                 println!("up {:.1} seconds ({} timer ticks)", secs, ticks);
             }
+            "sleep" => match args.split_whitespace().next().unwrap_or("").parse::<u64>() {
+                Ok(ms) => {
+                    println!("sleeping {} ms...", ms);
+                    crate::interrupts::sleep_ms(ms);
+                    println!("awake.");
+                }
+                Err(_) => println!("sleep: usage: sleep <milliseconds>"),
+            },
             "date" => {
                 let dt = crate::rtc::datetime();
                 println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
@@ -254,6 +262,7 @@ impl Shell {
         println!("  rm <path>         remove a file (or an empty directory)");
         println!("  clear             clear the screen");
         println!("  uptime            seconds since boot, from timer ticks");
+        println!("  sleep <ms>        pause the shell for a while");
         println!("  date              wall-clock time from the CMOS RTC");
         println!("  free / meminfo    heap usage / BIOS memory map");
         println!("  uname / rustfetch kernel identity / system summary");
