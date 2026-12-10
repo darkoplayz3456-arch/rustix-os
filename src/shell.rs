@@ -126,6 +126,28 @@ impl Shell {
                     println!("touch: {}", e);
                 }
             }
+            "ps" => {
+                println!(" PID  NAME             STATE       CPU-TICKS");
+                for (pid, name, state, ticks) in crate::proc::ps() {
+                    println!("{:>4}  {:<16} {:<11} {:>9}", pid, name, state.as_str(), ticks);
+                }
+            }
+            "spawn" => {
+                if args.is_empty() {
+                    println!("spawn: usage: spawn <name>");
+                } else {
+                    let pid = crate::proc::spawn(args);
+                    println!("spawned '{}' as pid {}", args, pid);
+                }
+            }
+            "kill" => match args.parse::<u32>() {
+                Ok(pid) => {
+                    if let Err(e) = crate::proc::kill(pid) {
+                        println!("kill: {}", e);
+                    }
+                }
+                Err(_) => println!("kill: usage: kill <pid>"),
+            }
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
                 cmd
@@ -178,6 +200,7 @@ impl Shell {
         println!("  uptime            seconds since boot, from timer ticks");
         println!("  pwd / cd / ls     where am I / go there / list a directory");
         println!("  mkdir / touch     create a directory / create an empty file");
+        println!("  ps / spawn / kill list processes / create one / stop one");
         println!("  about             what this kernel is and how it was built");
     }
 

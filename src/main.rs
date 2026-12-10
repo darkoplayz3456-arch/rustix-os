@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 14/20: "Data worth writing deserves to be read back."
-//! echo gains > and >> redirection; cat reads files back; rm deletes.
+//! Phrase 15/20: "Processes give the kernel a heartbeat."
+//! Process table with spawn/ps/kill; the timer accounts CPU ticks.
 
 #![no_std]
 #![no_main]
@@ -23,11 +23,12 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
-    serial_println!("Rustix v0.0.14 (phrase 14/20) boot log");
-    serial_println!("phrase: \"Data worth writing deserves to be read back.\"");
+    rustix::proc::init();
+    serial_println!("Rustix v0.0.15 (phrase 15/20) boot log");
+    serial_println!("phrase: \"Processes give the kernel a heartbeat.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.14 (phrase 14/20)");
-    println!("\"Data worth writing deserves to be read back.\"");
+    println!("Rustix v0.0.15 (phrase 15/20)");
+    println!("\"Processes give the kernel a heartbeat.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
@@ -40,7 +41,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         free_before, free_during, free_after
     );
     println!();
-    println!("Shell online - try 'help', 'mkdir docs', 'ls' or 'cd docs'.");
+    println!("Shell online - try 'ps', 'spawn worker', 'kill 2' or 'help'.");
     println!();
 
     #[cfg(test)]

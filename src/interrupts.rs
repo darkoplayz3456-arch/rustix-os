@@ -94,10 +94,11 @@ extern "x86-interrupt" fn page_fault_handler(
     hlt_loop();
 }
 
-/// Every timer tick is counted; end-of-interrupt is sent back to the PIC
-/// so the next interrupt can arrive.
+/// Every timer tick is counted and accounted to running processes;
+/// end-of-interrupt is sent back to the PIC so the next can arrive.
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
     TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
+    crate::proc::scheduler_tick();
     unsafe {
         PICS.lock()
             .notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
