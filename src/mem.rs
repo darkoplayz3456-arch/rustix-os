@@ -5,10 +5,53 @@
 //! the heap; and walks the bootloader memory map as a frame allocator.
 
 use bootloader::bootinfo::{MemoryMap, MemoryRegionType};
+use spin::Mutex;
 use x86_64::{
     PhysAddr, VirtAddr,
     structures::paging::{FrameAllocator, OffsetPageTable, PageTable, PhysFrame, Size4KiB},
 };
+
+/// A copy of the bootloader's memory map reference, recorded at boot so
+/// `meminfo` can report the machine's RAM layout.
+static MEMORY_MAP: Mutex<Option<&'static MemoryMap>> = Mutex::new(None);
+
+/// Records the boot memory map for later reporting.
+///
+/// # Safety
+/// `boot_info` must be the (unique, `'static`) boot info the bootloader
+/// handed to the kernel entry point.
+pub unsafe fn record_memory_map(boot_info: &'static bootloader::BootInfo) {
+    *MEMORY_MAP.lock() = Some(&boot_info.memory_map);
+}
+
+/// Short human-readable name for a memory map region type.
+fn region_type_name(region_type: &MemoryRegionType) -> &'static str {
+    use MemoryRegionType::*;
+    match region_type {
+        Usable => "usable",
+        InUse => "in use",
+        Reserved => "reserved",
+        AcpiReclaimable => "acpi reclaimable",
+        AcpiNvs => "acpi nvs",
+        BadMemory => "bad memory",
+        Kernel => "kernel",
+        PageTable => "page table",
+        Bootloader => "bootloader",
+        _ => "other",
+    }
+}
+
+/// Iterates over all recorded memory regions as (start, end, type name).
+pub fn regions() -> alloc::vec::Vec<(u64, u64, &'static str)> {
+    let map = MEMORY_MAP.lock();
+    match map.as_ref() {
+        Some(map) => map
+            .iter()
+            .map(|r| (r.range.start_addr(), r.range.end_addr(), region_type_name(&r.region_type)))
+            .collect(),
+        None => alloc::vec::Vec::new(),
+    }
+}
 
 /// Initialize a new OffsetPageTable.
 ///

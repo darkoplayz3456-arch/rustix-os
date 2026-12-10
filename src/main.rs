@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 16/20: "A kernel should know what time it is."
-//! CMOS RTC reads (BCD/12h-safe, tear-free); the shell gains `date`.
+//! Phrase 17/20: "A kernel should know its own machine."
+//! free, meminfo, uname and rustfetch report heap, RAM map and identity.
 
 #![no_std]
 #![no_main]
@@ -22,16 +22,18 @@ entry_point!(kernel_main);
 
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
+    unsafe { rustix::mem::record_memory_map(boot_info) };
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
     rustix::proc::init();
-    serial_println!("Rustix v0.0.16 (phrase 16/20) boot log");
+    serial_println!("Rustix v{} (phrase 17/20) boot log", rustix::VERSION);
+    serial_println!("phrase: \"A kernel should know its own machine.\"");
     serial_println!(
-        "phrase: \"A kernel should know what time it is.\" (booted at {} UTC)",
+        "booted at {} UTC",
         rustix::rtc::datetime().as_string()
     );
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.16 (phrase 16/20)");
-    println!("\"A kernel should know what time it is.\"");
+    println!("Rustix v{} (phrase 17/20)", rustix::VERSION);
+    println!("\"A kernel should know its own machine.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
@@ -44,7 +46,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         free_before, free_during, free_after
     );
     println!();
-    println!("Shell online - try 'ps', 'spawn worker', 'kill 2' or 'help'.");
+    println!("Shell online - try 'rustfetch', 'ps', 'mkdir docs' or 'help'.");
     println!();
 
     #[cfg(test)]

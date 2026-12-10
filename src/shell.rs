@@ -102,6 +102,49 @@ impl Shell {
                 let dt = crate::rtc::datetime();
                 println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
             }
+            "free" => {
+                let (total, free) = crate::heap::stats();
+                let used = total.saturating_sub(free);
+                println!(
+                    "heap: total {} KiB | used {} KiB | free {} KiB",
+                    total / 1024,
+                    used / 1024,
+                    free / 1024
+                );
+            }
+            "meminfo" => {
+                let regions = crate::mem::regions();
+                let mut usable = 0u64;
+                println!("BIOS memory map ({} regions):", regions.len());
+                for (start, end, kind) in regions {
+                    if kind == "usable" {
+                        usable += end - start;
+                    }
+                    println!("  {:>012x}-{:>012x}  {}", start, end, kind);
+                }
+                println!("usable RAM: {} MiB", usable / 1024 / 1024);
+            }
+            "uname" => {
+                println!(
+                    "Rustix rustix {} x86_64 no_std (softfloat, 20 phrases)",
+                    crate::VERSION
+                );
+            }
+            "rustfetch" => {
+                let (_, free) = crate::heap::stats();
+                let ticks = crate::interrupts::ticks();
+                println!("        _ _ _   _  _   ");
+                println!("  _ __ (_) | | | (_)_ __ ");
+                println!(" | '_ \\| | | | | | | '_ \\");
+                println!(" | |_) | | | |_| | | | | |");
+                println!(" | .__/|_|_|\\__, |_|_| |_|");
+                println!(" |_|        |___/          rustix v{}", crate::VERSION);
+                println!("  kernel : rustix {} (x86_64, no_std, Rust)", crate::VERSION);
+                println!("  uptime : {:.0} s ({} timer ticks)", ticks as f64 / crate::interrupts::TICKS_PER_SECOND, ticks);
+                println!("  procs  : {} kernel-space processes", crate::proc::count());
+                println!("  heap   : {} KiB free of 512 KiB", free / 1024);
+                println!("  date   : {}", crate::rtc::datetime().as_string());
+            }
             "about" => self.cmd_about(),
             "pwd" => println!("{}", fs::display(&self.cwd)),
             "cd" => match self.cmd_cd(args) {
@@ -151,7 +194,7 @@ impl Shell {
                     }
                 }
                 Err(_) => println!("kill: usage: kill <pid>"),
-            }
+            },
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
                 cmd
@@ -203,6 +246,8 @@ impl Shell {
         println!("  clear             clear the screen");
         println!("  uptime            seconds since boot, from timer ticks");
         println!("  date              wall-clock time from the CMOS RTC");
+        println!("  free / meminfo    heap usage / BIOS memory map");
+        println!("  uname / rustfetch kernel identity / system summary");
         println!("  pwd / cd / ls     where am I / go there / list a directory");
         println!("  mkdir / touch     create a directory / create an empty file");
         println!("  ps / spawn / kill list processes / create one / stop one");
