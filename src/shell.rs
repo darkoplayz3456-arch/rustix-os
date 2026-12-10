@@ -118,6 +118,14 @@ impl Shell {
                     crate::rng::below(max)
                 );
             }
+            "cpuinfo" => {
+                let info = crate::cpu::info();
+                println!("vendor : {}", info.vendor);
+                if !info.brand.is_empty() {
+                    println!("brand  : {}", info.brand);
+                }
+                println!("flags  : {}", info.features.join(" "));
+            }
             "date" => {
                 let dt = crate::rtc::datetime();
                 println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
@@ -276,6 +284,7 @@ impl Shell {
         println!("  uptime            seconds since boot, from timer ticks");
         println!("  sleep <ms>        pause the shell for a while");
         println!("  random [max]      a hardware-seeded random number");
+        println!("  cpuinfo           vendor, brand and CPU feature flags");
         println!("  date              wall-clock time from the CMOS RTC");
         println!("  free / meminfo    heap usage / BIOS memory map");
         println!("  uname / rustfetch kernel identity / system summary");
