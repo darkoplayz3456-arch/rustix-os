@@ -13,11 +13,13 @@ use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
 
 /// The kernel shell. Owns the PS/2 decode state machine, the line buffer,
-/// and the current working directory.
+/// the current working directory, and the command history.
 pub struct Shell {
     keyboard: Keyboard<layouts::Us104Key, ScancodeSet1>,
     line: String,
     cwd: Vec<String>,
+    history: Vec<String>,
+    hist_index: Option<usize>,
 }
 
 impl Shell {
@@ -30,6 +32,8 @@ impl Shell {
             ),
             line: String::new(),
             cwd: Vec::new(),
+            history: Vec::new(),
+            hist_index: None,
         }
     }
 
@@ -43,6 +47,10 @@ impl Shell {
         match key {
             Some(DecodedKey::Unicode('\n')) => {
                 let line = core::mem::take(&mut self.line);
+                if !line.trim().is_empty() {
+                    self.history.push(line.clone());
+                }
+                self.hist_index = None;
                 self.run_line(&line);
                 self.show_prompt();
             }
@@ -58,8 +66,45 @@ impl Shell {
                     print!("{}", c);
                 }
             }
+            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Up)) => {
+                // walk backwards through history
+                if !self.history.is_empty() {
+                    let idx = match self.hist_index {
+                        None => self.history.len() - 1,
+                        Some(i) => i.saturating_sub(1),
+                    };
+                    self.hist_index = Some(idx);
+                    let recalled = self.history[idx].clone();
+                    self.redraw_line(&recalled);
+                }
+            }
+            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Down)) => {
+                // walk forwards: past the newest entry restores the empty line
+                match self.hist_index {
+                    Some(i) if i + 1 < self.history.len() => {
+                        self.hist_index = Some(i + 1);
+                        let recalled = self.history[i + 1].clone();
+                        self.redraw_line(&recalled);
+                    }
+                    Some(_) => {
+                        self.hist_index = None;
+                        self.redraw_line("");
+                    }
+                    None => {}
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Replaces the current input line on screen and in the buffer.
+    fn redraw_line(&mut self, new_line: &str) {
+        for _ in 0..self.line.len() {
+            print!("\u{8} \u{8}");
+        }
+        self.line.clear();
+        self.line.push_str(new_line);
+        print!("{}", new_line);
     }
 
     /// Prints the prompt with its name and a fresh line.
@@ -111,6 +156,11 @@ impl Shell {
                     println!("awake.");
                 }
                 Err(_) => println!("sleep: usage: sleep <milliseconds>"),
+            },
+            "history" => {
+                for (i, entry) in self.history.iter().enumerate() {
+                    println!("{:>3}  {}", i + 1, entry);
+                }
             },
             "random" => {
                 let max = args
@@ -301,6 +351,7 @@ impl Shell {
         println!("  uptime            seconds since boot, from timer ticks");
         println!("  sleep <ms>        pause the shell for a while");
         println!("  random [max]      a hardware-seeded random number");
+        println!("  history           previous commands (also: Up / Down keys)");
         println!("  cpuinfo           vendor, brand and CPU feature flags");
         println!("  lspci             list devices on the PCI bus");
         println!("  date              wall-clock time from the CMOS RTC");
