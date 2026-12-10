@@ -19,15 +19,17 @@ pub struct CpuInfo {
 pub fn info() -> CpuInfo {
     // leaf 0: max input + vendor string in ebx/edx/ecx
     let max_basic = unsafe { __cpuid_count(0, 0) };
+    let max_leaf = max_basic.eax;
     let vendor_bytes = [
         max_basic.ebx.to_le_bytes(),
         max_basic.edx.to_le_bytes(),
         max_basic.ecx.to_le_bytes(),
     ]
     .concat();
-    let vendor = String::from_utf8_lossy(&vendor_bytes)
-        .trim_end_matches('\0')
-        .to_string();
+    let vendor = {
+        let cow = String::from_utf8_lossy(&vendor_bytes);
+        String::from(cow.trim_end_matches('\0'))
+    };
 
     // extended leaves for the human-readable brand string
     let max_ext = unsafe { __cpuid_count(0x8000_0000, 0) }.eax;
@@ -50,7 +52,7 @@ pub fn info() -> CpuInfo {
 
     // leaf 1: feature bits (edx/ecx)
     let mut features = Vec::new();
-    if max_basic >= 1 {
+    if max_leaf >= 1 {
         let r = unsafe { __cpuid_count(1, 0) };
         if r.edx & (1 << 0) != 0 {
             features.push("fpu");

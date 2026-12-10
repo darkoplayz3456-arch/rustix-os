@@ -77,7 +77,7 @@ impl Shell {
         match key {
             Some(DecodedKey::Unicode('\n')) => {
                 let entered = core::mem::take(&mut self.line);
-                let entered = entered.trim_end().to_string();
+                let entered = String::from(entered.trim_end());
                 if entered == "." {
                     self.edit_save();
                 } else if entered == ":q" || entered == ":d" {
@@ -164,7 +164,7 @@ impl Shell {
                     print!("{}", c);
                 }
             }
-            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Up)) => {
+            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::ArrowUp)) => {
                 // walk backwards through history
                 if !self.history.is_empty() {
                     let idx = match self.hist_index {
@@ -176,7 +176,7 @@ impl Shell {
                     self.redraw_line(&recalled);
                 }
             }
-            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Down)) => {
+            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::ArrowDown)) => {
                 // walk forwards: past the newest entry restores the empty line
                 match self.hist_index {
                     Some(i) if i + 1 < self.history.len() => {
@@ -293,143 +293,31 @@ impl Shell {
                     println!("{:>3}  {}", i + 1, entry);
                 }
             }
-            "edit" => self.cmd_edit(args),,
-            "random" => {
-                let max = args
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("100")
-                    .parse::<u64>()
-                    .unwrap_or(100);
-                println!(
-                    "{} (xorshift64*, seeded from RDTSC)",
-                    crate::rng::below(max)
-                );
-            }
-            "cpuinfo" => {
-                let info = crate::cpu::info();
-                println!("vendor : {}", info.vendor);
-                if !info.brand.is_empty() {
-                    println!("brand  : {}", info.brand);
-                }
-                println!("flags  : {}", info.features.join(" "));
-            }
-            "lspci" => {
-                for d in crate::pci::scan() {
-                    println!(
-                        "{} {}: vendor=0x{:04x} device=0x{:04x}",
-                        d.address(),
-                        d.class_name(),
-                        d.vendor_id,
-                        d.device_id
-                    );
-                }
-            }
-            "date" => {
-                let dt = crate::rtc::datetime();
-                println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
-            }
-            "free" => {
-                let (total, free) = crate::heap::stats();
-                let used = total.saturating_sub(free);
-                println!(
-                    "heap: total {} KiB | used {} KiB | free {} KiB",
-                    total / 1024,
-                    used / 1024,
-                    free / 1024
-                );
-            }
-            "meminfo" => {
-                let regions = crate::mem::regions();
-                let mut usable = 0u64;
-                println!("BIOS memory map ({} regions):", regions.len());
-                for (start, end, kind) in regions {
-                    if kind == "usable" {
-                        usable += end - start;
-                    }
-                    println!("  {:>012x}-{:>012x}  {}", start, end, kind);
-                }
-                println!("usable RAM: {} MiB", usable / 1024 / 1024);
-            }
-            "uname" => {
-                println!(
-                    "Rustix rustix {} x86_64 no_std (softfloat, 20 phrases)",
-                    crate::VERSION
-                );
-            }
-            "rustfetch" => {
-                let (_, free) = crate::heap::stats();
+            "edit" => self.cmd_edit(args),
+            "status" => {
                 let ticks = crate::interrupts::ticks();
-                println!("        _ _ _   _  _   ");
-                println!("  _ __ (_) | | | (_)_ __ ");
-                println!(" | '_ \\| | | | | | | '_ \\");
-                println!(" | |_) | | | |_| | | | | |");
-                println!(" | .__/|_|_|\\__, |_|_| |_|");
-                println!(" |_|        |___/          rustix v{}", crate::VERSION);
-                println!("  kernel : rustix {} (x86_64, no_std, Rust)", crate::VERSION);
-                println!("  uptime : {:.0} s ({} timer ticks)", ticks as f64 / crate::interrupts::TICKS_PER_SECOND, ticks);
-                println!("  procs  : {} kernel-space processes", crate::proc::count());
-                println!("  heap   : {} KiB free of 512 KiB", free / 1024);
-                println!("  date   : {}", crate::rtc::datetime().as_string());
-            }
-            "about" => self.cmd_about(),
-            "pwd" => println!("{}", fs::display(&self.cwd)),
-            "cd" => match self.cmd_cd(args) {
-                Ok(()) => {}
-                Err(e) => println!("cd: {}", e),
-            },
-            "ls" => match fs::ls(&self.cwd, args) {
-                Ok(entries) => {
-                    for (name, is_dir) in entries {
-                        if is_dir {
-                            println!("{}/", name);
-                        } else {
-                            println!("{}", name);
-                        }
-                    }
-                }
-                Err(e) => println!("ls: {}", e),
-            },
-            "mkdir" => {
-                if let Err(e) = fs::mkdir(&self.cwd, args) {
-                    println!("mkdir: {}", e);
-                }
-            }
-            "touch" => {
-                if let Err(e) = fs::touch(&self.cwd, args) {
-                    println!("touch: {}", e);
-                }
-            }
-            "ps" => {
-                println!(" PID  NAME             STATE       CPU-TICKS");
-                for (pid, name, state, ticks) in crate::proc::ps() {
-                    println!("{:>4}  {:<16} {:<11} {:>9}", pid, name, state.as_str(), ticks);
-                }
-            }
-            "spawn" => {
-                if args.is_empty() {
-                    println!("spawn: usage: spawn <name>");
-                } else {
-                    let pid = crate::proc::spawn(args);
-                    println!("spawned '{}' as pid {}", args, pid);
-                }
-            }
-            "kill" => match args.parse::<u32>() {
-                Ok(pid) => {
-                    if let Err(e) = crate::proc::kill(pid) {
-                        println!("kill: {}", e);
-                    }
-                }
-                Err(_) => println!("kill: usage: kill <pid>"),
-            },
-            "reboot" => crate::power::reboot(),
-            "poweroff" | "shutdown" => crate::power::poweroff(),
-            "halt" => crate::power::halt(),
-            "phrases" => {
-                println!("Rustix was built slowly, one phrase per commit:");
-                for (num, text) in crate::PHRASES {
-                    println!("  [{}] {}", num, text);
-                }
+                let (heap_total, heap_free) = crate::heap::stats();
+                println!(
+                    "  kernel : rustix v{} ({} phrases)",
+                    crate::VERSION,
+                    crate::PHRASES.len()
+                );
+                println!(
+                    "  uptime : {:.1} s ({} timer ticks)",
+                    ticks as f64 / crate::interrupts::TICKS_PER_SECOND,
+                    ticks
+                );
+                println!("  clock  : {} UTC", crate::rtc::datetime().as_string());
+                println!(
+                    "  procs  : {} in table (shell = pid 1)",
+                    crate::proc::count()
+                );
+                println!(
+                    "  heap   : {} / {} KiB free",
+                    heap_free / 1024,
+                    heap_total / 1024
+                );
+                println!("  pci    : {} devices on bus 0", crate::pci::scan().len());
             }
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
@@ -485,6 +373,7 @@ impl Shell {
         println!("  random [max]      a hardware-seeded random number");
         println!("  history           previous commands (also: Up / Down keys)");
         println!("  edit <file>       mini editor: type lines, '.' saves, Esc quits");
+        println!("  status            one-screen kernel dashboard");
         println!("  cpuinfo           vendor, brand and CPU feature flags");
         println!("  lspci             list devices on the PCI bus");
         println!("  date              wall-clock time from the CMOS RTC");

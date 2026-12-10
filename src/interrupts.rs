@@ -66,9 +66,10 @@ pub fn ticks() -> u64 {
 pub const TICKS_PER_SECOND: f64 = 18.2065;
 
 /// Sleeps for at least `ms` milliseconds by halting between timer ticks
-/// (real power saving while waiting).
+/// (real power saving while waiting). Pure integer math: the PIT runs at
+/// 18.2065 Hz, i.e. 182065 ticks per 10_000 seconds.
 pub fn sleep_ms(ms: u64) {
-    let target = ticks() + ((ms as f64 * TICKS_PER_SECOND / 1000.0).ceil() as u64).max(1);
+    let target = ticks() + (ms.saturating_mul(182065) / 10_000_000).max(1);
     while ticks() < target {
         x86_64::instructions::hlt();
     }
