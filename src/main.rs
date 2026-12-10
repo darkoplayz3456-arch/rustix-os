@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 13/20: "Files make an operating system a home."
-//! In-memory filesystem tree: mkdir, touch, ls, cd, pwd.
+//! Phrase 14/20: "Data worth writing deserves to be read back."
+//! echo gains > and >> redirection; cat reads files back; rm deletes.
 
 #![no_std]
 #![no_main]
@@ -23,11 +23,11 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
-    serial_println!("Rustix v0.0.13 (phrase 13/20) boot log");
-    serial_println!("phrase: \"Files make an operating system a home.\"");
+    serial_println!("Rustix v0.0.14 (phrase 14/20) boot log");
+    serial_println!("phrase: \"Data worth writing deserves to be read back.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.13 (phrase 13/20)");
-    println!("\"Files make an operating system a home.\"");
+    println!("Rustix v0.0.14 (phrase 14/20)");
+    println!("\"Data worth writing deserves to be read back.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();

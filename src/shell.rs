@@ -80,9 +80,18 @@ impl Shell {
         let args = parts.next().unwrap_or("").trim();
         match cmd {
             "help" => self.cmd_help(),
-            "echo" => println!("{}", args),
+            "echo" => self.cmd_echo(args),
             "clear" => {
                 crate::vga::clear_screen(crate::vga::Color::Black, crate::vga::Color::Black)
+            }
+            "cat" => match fs::read_file(&self.cwd, args) {
+                Ok(text) => println!("{}", text),
+                Err(e) => println!("cat: {}: {}", args, e),
+            },
+            "rm" => {
+                if let Err(e) = fs::rm(&self.cwd, args) {
+                    println!("rm: {}: {}", args, e);
+                }
             }
             "uptime" => {
                 let ticks = crate::interrupts::ticks();
@@ -141,11 +150,30 @@ impl Shell {
         }
     }
 
+    /// `echo text` prints; `echo text > file` writes; `>>` appends.
+    fn cmd_echo(&self, args: &str) {
+        if let Some((text, target)) = args.split_once(" >>") {
+            match fs::write_file(&self.cwd, target.trim(), text.trim(), true) {
+                Ok(()) => {}
+                Err(e) => println!("echo: {}: {}", target.trim(), e),
+            }
+        } else if let Some((text, target)) = args.split_once(" >") {
+            match fs::write_file(&self.cwd, target.trim(), text.trim(), false) {
+                Ok(()) => {}
+                Err(e) => println!("echo: {}: {}", target.trim(), e),
+            }
+        } else {
+            println!("{}", args);
+        }
+    }
+
     /// Lists every command the shell knows, grouped by phrase.
     fn cmd_help(&self) {
         println!("Rustix shell commands:");
         println!("  help              show this command list");
-        println!("  echo <text>       print the text back");
+        println!("  echo <text>       print text; '> file' writes, '>>' appends");
+        println!("  cat <file>        print a file's contents");
+        println!("  rm <path>         remove a file (or an empty directory)");
         println!("  clear             clear the screen");
         println!("  uptime            seconds since boot, from timer ticks");
         println!("  pwd / cd / ls     where am I / go there / list a directory");

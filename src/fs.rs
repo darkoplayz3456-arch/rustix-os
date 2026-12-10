@@ -139,6 +139,64 @@ pub fn ls(cwd: &[String], path: &str) -> Result<Vec<(String, bool)>, &'static st
     }
 }
 
+/// Writes (or appends to) a file at `path`, creating it if absent.
+/// Parents must exist. This is how `echo hi > file` stores data.
+pub fn write_file(cwd: &[String], path: &str, content: &str, append: bool) -> Result<(), &'static str> {
+    let comps = resolve(cwd, path);
+    let (name, parents) = comps.split_last().ok_or("no path given")?;
+    let mut root = ROOT.lock();
+    let dir = dir_at_mut(&mut root, parents).ok_or("parent directory does not exist")?;
+    match dir.get_mut(name) {
+        Some(Node::File(text)) => {
+            if append {
+                text.push_str(content);
+            } else {
+                *text = String::from(content);
+            }
+            Ok(())
+        }
+        Some(Node::Dir(_)) => Err("is a directory"),
+        None => {
+            dir.insert(String::from(name), Node::File(String::from(content)));
+            Ok(())
+        }
+    }
+}
+
+/// Reads a file's contents back.
+pub fn read_file(cwd: &[String], path: &str) -> Result<String, &'static str> {
+    let comps = resolve(cwd, path);
+    let root = ROOT.lock();
+    match node_at(&root, &comps) {
+        Some(Node::File(text)) => Ok(text.clone()),
+        Some(Node::Dir(_)) => Err("is a directory"),
+        None => Err("no such file or directory"),
+    }
+}
+
+/// Removes a file (or an empty directory) at `path`.
+pub fn rm(cwd: &[String], path: &str) -> Result<(), &'static str> {
+    let comps = resolve(cwd, path);
+    let (name, parents) = comps.split_last().ok_or("cannot remove '/'")?;
+    let mut root = ROOT.lock();
+    let dir = dir_at_mut(&mut root, parents).ok_or("parent directory does not exist")?;
+    match dir.get(name) {
+        None => Err("no such file or directory"),
+        Some(Node::File(_)) => {
+            dir.remove(name);
+            Ok(())
+        }
+        Some(Node::Dir(map)) => {
+            if map.is_empty() {
+                dir.remove(name);
+                Ok(())
+            } else {
+                Err("directory not empty")
+            }
+        }
+    }
+}
+
 #[test_case]
 fn test_mkdir_ls_roundtrip() {
     // a fresh subtree; ls must reflect exactly what was created
@@ -152,4 +210,29 @@ fn test_mkdir_ls_roundtrip() {
         Some(Kind::Dir)
     );
     assert!(mkdir(&cwd, "/tmpdir").is_err(), "mkdir must reject duplicates");
+}
+
+#[test_case]
+fn test_write_read_rm_roundtrip() {
+    let cwd: Vec<String> = Vec::new();
+    assert!(mkdir(&cwd, "/notes").is_ok());
+    // overwrite write
+    assert!(write_file(&cwd, "/notes/todo.txt", "boot shell", false).is_ok());
+    assert_eq!(
+        read_file(&cwd, "/notes/todo.txt"),
+        Ok(String::from("boot shell"))
+    );
+    // append write
+    assert!(write_file(&cwd, "/notes/todo.txt", " heap", true).is_ok());
+    assert_eq!(
+        read_file(&cwd, "/notes/todo.txt"),
+        Ok(String::from("boot shell heap"))
+    );
+    // write into a directory must fail; removing a non-empty dir must fail
+    assert!(write_file(&cwd, "/notes", "x", false).is_err());
+    assert!(rm(&cwd, "/notes").is_err());
+    // remove file, then the now-empty directory
+    assert!(rm(&cwd, "/notes/todo.txt").is_ok());
+    assert!(rm(&cwd, "/notes").is_ok());
+    assert_eq!(kind_at(&["notes".into()]), None);
 }
