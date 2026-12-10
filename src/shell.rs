@@ -4,16 +4,20 @@
 //! The shell: a prompt, line editing (typing, backspace, enter), and a
 //! dispatch point where every later phrase bolts on new commands.
 
+use crate::fs;
 use crate::print;
 use crate::println;
 use crate::serial_println;
 use alloc::string::String;
+use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
 
-/// The kernel shell. Owns the PS/2 decode state machine and the line buffer.
+/// The kernel shell. Owns the PS/2 decode state machine, the line buffer,
+/// and the current working directory.
 pub struct Shell {
     keyboard: Keyboard<layouts::Us104Key, ScancodeSet1>,
     line: String,
+    cwd: Vec<String>,
 }
 
 impl Shell {
@@ -25,6 +29,7 @@ impl Shell {
                 HandleControl::Ignore,
             ),
             line: String::new(),
+            cwd: Vec::new(),
         }
     }
 
@@ -85,10 +90,54 @@ impl Shell {
                 println!("up {:.1} seconds ({} timer ticks)", secs, ticks);
             }
             "about" => self.cmd_about(),
+            "pwd" => println!("{}", fs::display(&self.cwd)),
+            "cd" => match self.cmd_cd(args) {
+                Ok(()) => {}
+                Err(e) => println!("cd: {}", e),
+            },
+            "ls" => match fs::ls(&self.cwd, args) {
+                Ok(entries) => {
+                    for (name, is_dir) in entries {
+                        if is_dir {
+                            println!("{}/", name);
+                        } else {
+                            println!("{}", name);
+                        }
+                    }
+                }
+                Err(e) => println!("ls: {}", e),
+            },
+            "mkdir" => {
+                if let Err(e) = fs::mkdir(&self.cwd, args) {
+                    println!("mkdir: {}", e);
+                }
+            }
+            "touch" => {
+                if let Err(e) = fs::touch(&self.cwd, args) {
+                    println!("touch: {}", e);
+                }
+            }
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
                 cmd
             ),
+        }
+    }
+
+    /// Changes directory; no argument goes to the root.
+    fn cmd_cd(&mut self, path: &str) -> Result<(), &'static str> {
+        let target = if path.is_empty() {
+            Vec::new()
+        } else {
+            fs::resolve(&self.cwd, path)
+        };
+        match fs::kind_at(&target) {
+            Some(fs::Kind::Dir) => {
+                self.cwd = target;
+                Ok(())
+            }
+            Some(fs::Kind::File) => Err("not a directory"),
+            None => Err("no such file or directory"),
         }
     }
 
@@ -99,6 +148,8 @@ impl Shell {
         println!("  echo <text>       print the text back");
         println!("  clear             clear the screen");
         println!("  uptime            seconds since boot, from timer ticks");
+        println!("  pwd / cd / ls     where am I / go there / list a directory");
+        println!("  mkdir / touch     create a directory / create an empty file");
         println!("  about             what this kernel is and how it was built");
     }
 

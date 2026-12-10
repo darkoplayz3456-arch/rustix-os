@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 12/20: "Commands are the verbs of an operating system."
-//! The shell dispatches real commands: help, echo, clear, uptime, about.
+//! Phrase 13/20: "Files make an operating system a home."
+//! In-memory filesystem tree: mkdir, touch, ls, cd, pwd.
 
 #![no_std]
 #![no_main]
@@ -23,11 +23,11 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
-    serial_println!("Rustix v0.0.12 (phrase 12/20) boot log");
-    serial_println!("phrase: \"Commands are the verbs of an operating system.\"");
+    serial_println!("Rustix v0.0.13 (phrase 13/20) boot log");
+    serial_println!("phrase: \"Files make an operating system a home.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.12 (phrase 12/20)");
-    println!("\"Commands are the verbs of an operating system.\"");
+    println!("Rustix v0.0.13 (phrase 13/20)");
+    println!("\"Files make an operating system a home.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
@@ -40,7 +40,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         free_before, free_during, free_after
     );
     println!();
-    println!("Shell online - try 'help', 'uptime' or 'about'.");
+    println!("Shell online - try 'help', 'mkdir docs', 'ls' or 'cd docs'.");
     println!();
 
     #[cfg(test)]

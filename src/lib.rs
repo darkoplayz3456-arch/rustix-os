@@ -12,6 +12,7 @@
 #![test_runner(crate::test_runner)]
 #![reexport_test_harness_main = "test_main"]
 
+pub mod fs;
 pub mod gdt;
 pub mod heap;
 pub mod input;
@@ -101,7 +102,7 @@ fn trivial_assertion() {
 #[cfg(test)]
 use bootloader::{BootInfo, entry_point};
 
-/// Entry point for `cargo test`: boots the kernel straight into test mode.
+// Entry point for `cargo test`: boots the kernel straight into test mode.
 #[cfg(test)]
 entry_point!(test_kernel_main);
 
