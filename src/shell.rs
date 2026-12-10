@@ -106,6 +106,18 @@ impl Shell {
                 }
                 Err(_) => println!("sleep: usage: sleep <milliseconds>"),
             },
+            "random" => {
+                let max = args
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("100")
+                    .parse::<u64>()
+                    .unwrap_or(100);
+                println!(
+                    "{} (xorshift64*, seeded from RDTSC)",
+                    crate::rng::below(max)
+                );
+            }
             "date" => {
                 let dt = crate::rtc::datetime();
                 println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
@@ -263,6 +275,7 @@ impl Shell {
         println!("  clear             clear the screen");
         println!("  uptime            seconds since boot, from timer ticks");
         println!("  sleep <ms>        pause the shell for a while");
+        println!("  random [max]      a hardware-seeded random number");
         println!("  date              wall-clock time from the CMOS RTC");
         println!("  free / meminfo    heap usage / BIOS memory map");
         println!("  uname / rustfetch kernel identity / system summary");
