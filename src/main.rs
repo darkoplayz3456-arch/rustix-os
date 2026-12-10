@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 17/20: "A kernel should know its own machine."
-//! free, meminfo, uname and rustfetch report heap, RAM map and identity.
+//! Phrase 18/20: "Graceful exits are part of the contract."
+//! reboot (8042), poweroff (QEMU/Bochs ACPI ports), halt, red panic screen.
 
 #![no_std]
 #![no_main]
@@ -33,7 +33,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     );
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
     println!("Rustix v{} (phrase 17/20)", rustix::VERSION);
-    println!("\"A kernel should know its own machine.\"");
+    println!("\"Graceful exits are part of the contract.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
@@ -62,11 +62,11 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     }
 }
 
-/// This function is called on panic.
+/// This function is called on panic: full-screen red, then halt.
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    println!("KERNEL PANIC: {}", info);
+    rustix::vga::panic_screen(&alloc::format!("{}", info));
     rustix::hlt_loop();
 }
 

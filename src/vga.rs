@@ -151,6 +151,15 @@ pub fn clear_screen(foreground: Color, background: Color) {
     WRITER.lock().column_position = 0;
 }
 
+/// Full-screen red panic display: impossible to miss.
+pub fn panic_screen(message: &str) {
+    clear_screen(Color::White, Color::Red);
+    _print(format_args!(
+        "KERNEL PANIC\n{}\n\nThe kernel has halted. Reboot the machine or reset your emulator.\n",
+        message
+    ));
+}
+
 /// Like `print!` in the standard library, but writes to the VGA buffer.
 #[macro_export]
 macro_rules! print {

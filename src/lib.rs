@@ -18,6 +18,7 @@ pub mod heap;
 pub mod input;
 pub mod interrupts;
 pub mod mem;
+pub mod power;
 pub mod proc;
 pub mod rtc;
 pub mod serial;
@@ -29,7 +30,7 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 /// Kernel version, bumped with every phrase.
-pub const VERSION: &str = "0.0.17";
+pub const VERSION: &str = "0.0.18";
 
 /// Brings the kernel to a state where CPU exceptions and hardware
 /// interrupts are handled: GDT/TSS, IDT, PIC remapping, then enable.

@@ -195,6 +195,9 @@ impl Shell {
                 }
                 Err(_) => println!("kill: usage: kill <pid>"),
             },
+            "reboot" => crate::power::reboot(),
+            "poweroff" | "shutdown" => crate::power::poweroff(),
+            "halt" => crate::power::halt(),
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
                 cmd
@@ -251,6 +254,7 @@ impl Shell {
         println!("  pwd / cd / ls     where am I / go there / list a directory");
         println!("  mkdir / touch     create a directory / create an empty file");
         println!("  ps / spawn / kill list processes / create one / stop one");
+        println!("  reboot / poweroff / halt   leave politely");
         println!("  about             what this kernel is and how it was built");
     }
 
