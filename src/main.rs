@@ -1,8 +1,9 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 04/20: "Unverified software is just hope with a build system."
-//! The kernel binary now carries a test harness that boots and runs tests
-//! on the metal: `cargo test` builds a boot image and runs it in QEMU.
+//! Phrase 05/20: "A kernel that cannot catch its own faults cannot catch
+//! anyone else's."
+//! GDT/TSS with a double-fault IST stack, and an IDT with real handlers:
+//! breakpoints and double faults no longer reset the machine.
 
 #![no_std]
 #![no_main]
@@ -19,15 +20,15 @@ use x86_64::instructions::hlt;
 entry_point!(kernel_main);
 
 fn kernel_main(_boot_info: &'static BootInfo) -> ! {
-    serial_println!("Rustix v0.0.4 (phrase 04/20) boot log");
-    serial_println!("phrase: \"Unverified software is just hope with a build system.\"");
+    rustix::init();
+    serial_println!("Rustix v0.0.5 (phrase 05/20) boot log");
+    serial_println!("phrase: \"A kernel that cannot catch its own faults cannot catch anyone else's.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.4 (phrase 04/20)");
-    println!("\"Unverified software is just hope with a build system.\"");
+    println!("Rustix v0.0.5 (phrase 05/20)");
+    println!("\"A kernel that cannot catch its own faults cannot catch anyone else's.\"");
     println!();
-    println!("The kernel now tests itself: cargo test boots it in QEMU.");
-    println!();
-    println!("[ booting into the halt loop; tests run via cargo test ]");
+    println!("GDT/TSS loaded; IDT handles breakpoint + double fault.");
+    println!("A deliberate int3 was thrown during tests and survived.");
 
     #[cfg(test)]
     test_main();
