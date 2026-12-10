@@ -288,9 +288,109 @@ impl Shell {
                 }
                 Err(_) => println!("sleep: usage: sleep <milliseconds>"),
             },
-            "history" => {
-                for (i, entry) in self.history.iter().enumerate() {
-                    println!("{:>3}  {}", i + 1, entry);
+            "random" => {
+                let max = args
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("100")
+                    .parse::<u64>()
+                    .unwrap_or(100);
+                println!(
+                    "{} (xorshift64*, seeded from RDTSC)",
+                    crate::rng::below(max)
+                );
+            }
+            "cpuinfo" => {
+                let info = crate::cpu::info();
+                println!("vendor : {}", info.vendor);
+                if !info.brand.is_empty() {
+                    println!("brand  : {}", info.brand);
+                }
+                println!("flags  : {}", info.features.join(" "));
+            }
+            "lspci" => {
+                for d in crate::pci::scan() {
+                    println!(
+                        "{} {}: vendor=0x{:04x} device=0x{:04x}",
+                        d.address(),
+                        d.class_name(),
+                        d.vendor_id,
+                        d.device_id
+                    );
+                }
+            }
+            "date" => {
+                let dt = crate::rtc::datetime();
+                println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
+            }
+            "free" => {
+                let (total, free) = crate::heap::stats();
+                let used = total.saturating_sub(free);
+                println!(
+                    "heap: total {} KiB | used {} KiB | free {} KiB",
+                    total / 1024,
+                    used / 1024,
+                    free / 1024
+                );
+            }
+            "meminfo" => {
+                let regions = crate::mem::regions();
+                let mut usable = 0u64;
+                println!("BIOS memory map ({} regions):", regions.len());
+                for (start, end, kind) in regions {
+                    if kind == "usable" {
+                        usable += end - start;
+                    }
+                    println!("  {:>012x}-{:>012x}  {}", start, end, kind);
+                }
+                println!("usable RAM: {} MiB", usable / 1024 / 1024);
+            }
+            "uname" => {
+                println!(
+                    "Rustix rustix {} x86_64 no_std (softfloat, 20 phrases)",
+                    crate::VERSION
+                );
+            }
+            "rustfetch" => {
+                let (_, free) = crate::heap::stats();
+                let ticks = crate::interrupts::ticks();
+                println!("        _ _ _   _  _   ");
+                println!("  _ __ (_) | | | (_)_ __ ");
+                println!(" | '_ \\| | | | | | | '_ \\");
+                println!(" | |_) | | | |_| | | | | |");
+                println!(" | .__/|_|_|\\__, |_|_| |_|");
+                println!(" |_|        |___/          rustix v{}", crate::VERSION);
+                println!("  kernel : rustix {} (x86_64, no_std, Rust)", crate::VERSION);
+                println!("  uptime : {:.0} s ({} timer ticks)", ticks as f64 / crate::interrupts::TICKS_PER_SECOND, ticks);
+                println!("  procs  : {} kernel-space processes", crate::proc::count());
+                println!("  heap   : {} KiB free of 512 KiB", free / 1024);
+                println!("  date   : {}", crate::rtc::datetime().as_string());
+            }
+            "pwd" => println!("{}", fs::display(&self.cwd)),
+            "cd" => match self.cmd_cd(args) {
+                Ok(()) => {}
+                Err(e) => println!("cd: {}", e),
+            },
+            "ls" => match fs::ls(&self.cwd, args) {
+                Ok(entries) => {
+                    for (name, is_dir) in entries {
+                        if is_dir {
+                            println!("{}/", name);
+                        } else {
+                            println!("{}", name);
+                        }
+                    }
+                }
+                Err(e) => println!("ls: {}", e),
+            },
+            "mkdir" => {
+                if let Err(e) = fs::mkdir(&self.cwd, args) {
+                    println!("mkdir: {}", e);
+                }
+            }
+            "touch" => {
+                if let Err(e) = fs::touch(&self.cwd, args) {
+                    println!("touch: {}", e);
                 }
             }
             "edit" => self.cmd_edit(args),
@@ -304,6 +404,37 @@ impl Shell {
                     if m.right { "RIGHT" } else { "none " }
                 );
                 println!("(move the mouse, then run 'mouse' again)");
+            }
+            "ps" => {
+                println!(" PID  NAME             STATE       CPU-TICKS");
+                for (pid, name, state, ticks) in crate::proc::ps() {
+                    println!("{:>4}  {:<16} {:<11} {:>9}", pid, name, state.as_str(), ticks);
+                }
+            }
+            "spawn" => {
+                if args.is_empty() {
+                    println!("spawn: usage: spawn <name>");
+                } else {
+                    let pid = crate::proc::spawn(args);
+                    println!("spawned '{}' as pid {}", args, pid);
+                }
+            }
+            "kill" => match args.parse::<u32>() {
+                Ok(pid) => {
+                    if let Err(e) = crate::proc::kill(pid) {
+                        println!("kill: {}", e);
+                    }
+                }
+                Err(_) => println!("kill: usage: kill <pid>"),
+            },
+            "reboot" => crate::power::reboot(),
+            "poweroff" | "shutdown" => crate::power::poweroff(),
+            "halt" => crate::power::halt(),
+            "phrases" => {
+                println!("Rustix was built slowly, one phrase per commit:");
+                for (num, text) in crate::PHRASES {
+                    println!("  [{}] {}", num, text);
+                }
             }
             "status" => {
                 let ticks = crate::interrupts::ticks();
@@ -429,4 +560,25 @@ impl Shell {
         println!("filesystem, a process table, and this shell.");
         println!("Built slowly, one phrase per commit, 20 phrases in total.");
     }
+}
+
+#[test_case]
+fn test_exec_line_dispatch_fs_commands() {
+    // regression guard: every filesystem command must stay wired into the
+    // dispatch (this broke once during a refactor)
+    let mut shell = Shell::new();
+    let empty: Vec<String> = Vec::new();
+    shell.exec_line("mkdir /dispatch-test");
+    assert_eq!(
+        fs::kind_at(&[String::from("dispatch-test")]),
+        Some(fs::Kind::Dir)
+    );
+    shell.exec_line("echo hi > /dispatch-test/f.txt");
+    assert_eq!(
+        fs::read_file(&empty, "/dispatch-test/f.txt"),
+        Ok(String::from("hi"))
+    );
+    shell.exec_line("rm /dispatch-test/f.txt");
+    shell.exec_line("rm /dispatch-test");
+    assert_eq!(fs::kind_at(&[String::from("dispatch-test")]), None);
 }

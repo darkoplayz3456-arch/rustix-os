@@ -1,4 +1,4 @@
-# The twenty phrases
+# The phrases
 
 Rustix was built the only honest way a kernel can be built: **one working
 layer at a time**. Every commit in `main` adds exactly one thing and carries
@@ -32,6 +32,17 @@ cargo test               # every layer still verified, on the metal
 | 18 | Graceful exits are part of the contract. | `reboot` (8042 pulse), `poweroff` (QEMU/Bochs ACPI ports), `halt`, red panic screen | `src/power.rs`, `src/vga.rs` |
 | 19 | Booting should tell the story of how the machine got there. | boot log prints all 20 phrases, shell `phrases` command, MOTD | `src/lib.rs`, `src/main.rs` |
 | 20 | Software is a journey, not a monument. | README, this document, `run.sh`/`build.sh`, GitHub Actions CI, v0.1.0 | `README.md`, `docs/`, `run.sh`, `.github/` |
+| 21 | A kernel that can wait can schedule. | `sleep_ms` built on PIT ticks + `hlt`, `sleep` command |
+| 22 | Randomness is already inside the machine. | xorshift64* RNG seeded from RDTSC, `random` command |
+| 23 | The kernel should name its CPU. | CPUID vendor/brand/flags, `cpuinfo` command |
+| 24 | Every device announces itself on the PCI bus. | config-space enumeration via 0xCF8/0xCFC, `lspci` command |
+| 25 | Configuration belongs in files, not in code. | init system: /etc/motd + /etc/init.rsh executed at boot |
+| 26 | A shell that remembers is a shell that respects you. | command history with Up/Down recall, `history` command |
+| 27 | Text deserves a real editor. | `edit <file>` mode: load, append, save with `.`, Esc discards |
+| 28 | A kernel dashboard beats a guessing game. | `status`: kernel, uptime, clock, procs, heap, PCI in one screen |
+| 29 | Colors are the kernel's first UI toolkit. | VGA panels, progress bars, fixed-position text, `demo` command |
+| 30 | The mouse completes the desk. | PS/2 mouse: 8042 aux init, IRQ 12 packets, screen-grid cursor, `mouse` |
+| 31 | A release is a promise kept. | v0.2.0: docs, on-metal tests, E2E verification, GitHub CI |
 
 ## What comes after phrase 20 (if there is a next twenty)
 

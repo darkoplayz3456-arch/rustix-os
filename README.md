@@ -1,7 +1,7 @@
 # Rustix
 
 **A tiny operating system kernel written entirely in Rust — built slowly, one
-phrase per commit, twenty phrases in total.**
+phrase per commit, thirty-one phrases in total.**
 
 ```
         _ _ _   _  _
@@ -9,14 +9,16 @@ phrase per commit, twenty phrases in total.**
  | '_ \| | | | | | | '_ \
  | |_) | | | |_| | | | | |
  | .__/|_._|\__, |_|_| |_|
- |_|        |___/       v0.1.0
+ |_|        |___/       v0.2.0
 ```
 
 Rustix boots from its own disk image on x86_64, drives a VGA text console,
-reads a PS/2 keyboard, ticks a PIT timer through remapped 8259 PICs, handles
-CPU faults with real handlers, allocates a heap with a free-list allocator,
-mounts an in-memory filesystem, keeps a process table, reads the CMOS clock,
-and drops you into an interactive shell.
+reads a PS/2 keyboard and mouse, ticks a PIT timer through remapped 8259
+PICs, handles CPU faults with real handlers, allocates a heap with a
+free-list allocator, mounts an in-memory filesystem, keeps a process table,
+reads the CMOS clock, enumerates the PCI bus, runs /etc/init.rsh at boot,
+offers a text editor and panel-drawing UI toolkit, and drops you into an
+interactive shell with command history.
 
 ## What this is (and honestly isn't)
 
@@ -25,10 +27,11 @@ million lines of C developed over 30+ years; that cannot be produced in one
 go, by one person, or by an AI in an afternoon. What *is* possible — and what
 this repository is — is a **real, bootable, from-scratch OS kernel in Rust**,
 started the only way a kernel can be started: in dependency order, one
-working layer at a time.
+working layer at a time. The kernel reports its own phrase count at boot —
+currently **31 phrases**.
 
 Every commit in the `main` branch history adds exactly one thing and carries
-one of the twenty phrases below. `git log --oneline` shows the whole growth
+one of the phrases below. `git log --oneline` shows the whole growth
 story, and the kernel itself retells it at boot (`phrases` command).
 
 | # | Phrase | What it added |
@@ -53,6 +56,17 @@ story, and the kernel itself retells it at boot (`phrases` command).
 | 18 | Graceful exits are part of the contract. | `reboot` (8042), `poweroff` (ACPI ports), red panic screen |
 | 19 | Booting should tell the story of how the machine got there. | boot log prints all 20 phrases, MOTD |
 | 20 | Software is a journey, not a monument. | docs, CI, `run.sh`/`build.sh`, this README |
+| 21 | A kernel that can wait can schedule. | `sleep_ms` built on PIT ticks + `hlt`, `sleep` command |
+| 22 | Randomness is already inside the machine. | xorshift64* RNG seeded from RDTSC, `random` command |
+| 23 | The kernel should name its CPU. | CPUID vendor/brand/flags, `cpuinfo` command |
+| 24 | Every device announces itself on the PCI bus. | config-space enumeration via 0xCF8/0xCFC, `lspci` command |
+| 25 | Configuration belongs in files, not in code. | init system: /etc/motd + /etc/init.rsh executed at boot |
+| 26 | A shell that remembers is a shell that respects you. | command history with Up/Down recall, `history` command |
+| 27 | Text deserves a real editor. | `edit <file>` mode: load, append, save with `.`, Esc discards |
+| 28 | A kernel dashboard beats a guessing game. | `status`: kernel, uptime, clock, procs, heap, PCI in one screen |
+| 29 | Colors are the kernel's first UI toolkit. | VGA panels, progress bars, fixed-position text, `demo` command |
+| 30 | The mouse completes the desk. | PS/2 mouse: 8042 aux init, IRQ 12 packets, screen-grid cursor, `mouse` |
+| 31 | A release is a promise kept. | v0.2.0: docs, on-metal tests, E2E verification, GitHub CI |
 
 See [docs/PHRASES.md](docs/PHRASES.md) for the full story.
 
@@ -101,7 +115,12 @@ uname/rustfetch kernel identity/summary    about         what this kernel is
 mkdir docs      create a directory         touch a.txt   create an empty file
 ls / cd / pwd   explore the filesystem     cat a.txt     read a file back
 echo hi > a.txt write a file               echo hi >> a.txt append
-rm a.txt        remove a file              phrases       the kernel's 20-phrase story
+rm a.txt        remove a file              phrases       the kernel's phrase story
+edit a.txt      line editor ('.' saves)    history       previous commands
+random [max]    hardware-seeded number     cpuinfo       CPU vendor and flags
+lspci           list PCI devices           status        kernel dashboard
+demo            draw panels and bars       mouse         cursor position
+sleep <ms>      pause the shell            spawn/kill    process table
 ps              list processes             spawn worker  add a process entry
 kill 2          stop a process             reboot        8042 reset
 poweroff        ACPI/emulator power-down   halt          park the CPU
