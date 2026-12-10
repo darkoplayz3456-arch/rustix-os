@@ -1,0 +1,15 @@
+[package]
+name = "rustix"
+version = "0.1.0"
+edition = "2024"
+description = "Rustix — a small operating system kernel written entirely in Rust, built one phrase at a time"
+license = "MIT"
+
+[[bin]]
+name = "rustix"
+test = true
+bench = false
+
+[dependencies]
+bootloader = { version = "0.9", features = ["map_physical_memory"] }
+x86_64 = "0.15"
