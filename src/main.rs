@@ -1,8 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 11/20: "An operating system without a shell is a demo, not a
-//! home."
-//! The keyboard echo becomes a shell: prompt, line editing, dispatch.
+//! Phrase 12/20: "Commands are the verbs of an operating system."
+//! The shell dispatches real commands: help, echo, clear, uptime, about.
 
 #![no_std]
 #![no_main]
@@ -24,11 +23,11 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
-    serial_println!("Rustix v0.0.11 (phrase 11/20) boot log");
-    serial_println!("phrase: \"An operating system without a shell is a demo, not a home.\"");
+    serial_println!("Rustix v0.0.12 (phrase 12/20) boot log");
+    serial_println!("phrase: \"Commands are the verbs of an operating system.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.11 (phrase 11/20)");
-    println!("\"An operating system without a shell is a demo, not a home.\"");
+    println!("Rustix v0.0.12 (phrase 12/20)");
+    println!("\"Commands are the verbs of an operating system.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
@@ -41,7 +40,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         free_before, free_during, free_after
     );
     println!();
-    println!("Shell online. Type a command (commands arrive in phrase 12).");
+    println!("Shell online - try 'help', 'uptime' or 'about'.");
     println!();
 
     #[cfg(test)]
