@@ -198,6 +198,12 @@ impl Shell {
             "reboot" => crate::power::reboot(),
             "poweroff" | "shutdown" => crate::power::poweroff(),
             "halt" => crate::power::halt(),
+            "phrases" => {
+                println!("Rustix was built slowly, one phrase per commit:");
+                for (num, text) in crate::PHRASES {
+                    println!("  [{}] {}", num, text);
+                }
+            }
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
                 cmd
@@ -255,6 +261,7 @@ impl Shell {
         println!("  mkdir / touch     create a directory / create an empty file");
         println!("  ps / spawn / kill list processes / create one / stop one");
         println!("  reboot / poweroff / halt   leave politely");
+        println!("  phrases           the 20 phrases this kernel was built with");
         println!("  about             what this kernel is and how it was built");
     }
 

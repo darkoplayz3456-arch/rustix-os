@@ -1,7 +1,9 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 18/20: "Graceful exits are part of the contract."
-//! reboot (8042), poweroff (QEMU/Bochs ACPI ports), halt, red panic screen.
+//! Phrase 19/20: "Booting should tell the story of how the machine got
+//! there."
+//! The boot log now tells the story: every phrase, in order, over serial;
+//! the shell can replay it with `phrases`.
 
 #![no_std]
 #![no_main]
@@ -25,28 +27,24 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     unsafe { rustix::mem::record_memory_map(boot_info) };
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
     rustix::proc::init();
-    serial_println!("Rustix v{} (phrase 17/20) boot log", rustix::VERSION);
-    serial_println!("phrase: \"A kernel should know its own machine.\"");
+    serial_println!("Rustix v{} (phrase 19/20) boot log", rustix::VERSION);
+    serial_println!("phrase: \"Booting should tell the story of how the machine got there.\"");
     serial_println!(
         "booted at {} UTC",
         rustix::rtc::datetime().as_string()
     );
+    serial_println!("--- how this kernel was built, one phrase per commit ---");
+    for (num, text) in rustix::PHRASES {
+        serial_println!("[phrase {}] {}", num, text);
+    }
+    serial_println!("---------------------------------------------------------");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v{} (phrase 17/20)", rustix::VERSION);
-    println!("\"Graceful exits are part of the contract.\"");
+    println!("Rustix v{} (phrase 19/20)", rustix::VERSION);
+    println!("\"Booting should tell the story of how the machine got there.\"");
     println!();
-    println!("Heap online (512 KiB, free-list allocator).");
-    let (_, free_before) = rustix::heap::stats();
-    let big = Box::new([0u8; 16384]);
-    let (_, free_during) = rustix::heap::stats();
-    drop(big);
-    let (_, free_after) = rustix::heap::stats();
-    println!(
-        "Allocated 16 KiB and dropped it: free {} -> {} -> {} bytes.",
-        free_before, free_during, free_after
-    );
-    println!();
-    println!("Shell online - try 'rustfetch', 'ps', 'mkdir docs' or 'help'.");
+    println!("  Welcome to Rustix - a tiny operating system in Rust.");
+    println!("  Heap online, keyboard live, filesystem mounted, clock ticking.");
+    println!("  Type 'help' for commands, 'phrases' for this kernel's story.");
     println!();
 
     #[cfg(test)]

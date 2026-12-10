@@ -30,7 +30,32 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 /// Kernel version, bumped with every phrase.
-pub const VERSION: &str = "0.0.18";
+pub const VERSION: &str = "0.0.19";
+
+/// The twenty phrases this kernel was built with, one per commit, in
+/// order. Booting logs them; `phrases` lists them in the shell.
+pub const PHRASES: [(&str, &str); 20] = [
+    ("01", "Every OS begins as a program that refuses to crash."),
+    ("02", "If you can write one byte to a screen, you can write a line."),
+    ("03", "The serial port is the kernel's window into the world."),
+    ("04", "Unverified software is just hope with a build system."),
+    ("05", "A kernel that cannot catch its own faults cannot catch anyone else's."),
+    ("06", "When memory is missing, the kernel must say exactly where."),
+    ("07", "Time begins when the first timer interrupt fires."),
+    ("08", "An operating system that ignores its keyboard hears nothing."),
+    ("09", "A heap turns memory into possibility."),
+    ("10", "Freed memory should become usable memory."),
+    ("11", "An operating system without a shell is a demo, not a home."),
+    ("12", "Commands are the verbs of an operating system."),
+    ("13", "Files make an operating system a home."),
+    ("14", "Data worth writing deserves to be read back."),
+    ("15", "Processes give the kernel a heartbeat."),
+    ("16", "A kernel should know what time it is."),
+    ("17", "A kernel should know its own machine."),
+    ("18", "Graceful exits are part of the contract."),
+    ("19", "Booting should tell the story of how the machine got there."),
+    ("20", "Software is a journey, not a monument."),
+];
 
 /// Brings the kernel to a state where CPU exceptions and hardware
 /// interrupts are handled: GDT/TSS, IDT, PIC remapping, then enable.
