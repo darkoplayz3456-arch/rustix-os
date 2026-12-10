@@ -98,6 +98,10 @@ impl Shell {
                 let secs = ticks as f64 / crate::interrupts::TICKS_PER_SECOND;
                 println!("up {:.1} seconds ({} timer ticks)", secs, ticks);
             }
+            "date" => {
+                let dt = crate::rtc::datetime();
+                println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
+            }
             "about" => self.cmd_about(),
             "pwd" => println!("{}", fs::display(&self.cwd)),
             "cd" => match self.cmd_cd(args) {
@@ -198,6 +202,7 @@ impl Shell {
         println!("  rm <path>         remove a file (or an empty directory)");
         println!("  clear             clear the screen");
         println!("  uptime            seconds since boot, from timer ticks");
+        println!("  date              wall-clock time from the CMOS RTC");
         println!("  pwd / cd / ls     where am I / go there / list a directory");
         println!("  mkdir / touch     create a directory / create an empty file");
         println!("  ps / spawn / kill list processes / create one / stop one");

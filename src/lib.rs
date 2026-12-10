@@ -19,6 +19,7 @@ pub mod input;
 pub mod interrupts;
 pub mod mem;
 pub mod proc;
+pub mod rtc;
 pub mod serial;
 pub mod shell;
 pub mod vga;

@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 15/20: "Processes give the kernel a heartbeat."
-//! Process table with spawn/ps/kill; the timer accounts CPU ticks.
+//! Phrase 16/20: "A kernel should know what time it is."
+//! CMOS RTC reads (BCD/12h-safe, tear-free); the shell gains `date`.
 
 #![no_std]
 #![no_main]
@@ -24,11 +24,14 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
     rustix::proc::init();
-    serial_println!("Rustix v0.0.15 (phrase 15/20) boot log");
-    serial_println!("phrase: \"Processes give the kernel a heartbeat.\"");
+    serial_println!("Rustix v0.0.16 (phrase 16/20) boot log");
+    serial_println!(
+        "phrase: \"A kernel should know what time it is.\" (booted at {} UTC)",
+        rustix::rtc::datetime().as_string()
+    );
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.15 (phrase 15/20)");
-    println!("\"Processes give the kernel a heartbeat.\"");
+    println!("Rustix v0.0.16 (phrase 16/20)");
+    println!("\"A kernel should know what time it is.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
