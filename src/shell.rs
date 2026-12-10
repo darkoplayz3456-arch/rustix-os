@@ -12,14 +12,33 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
 
+/// Which input mode the shell is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Normal command shell.
+    Shell,
+    /// `edit <file>`: lines are appended to the buffer until `.` saves.
+    Edit,
+}
+
+/// State of an active editing session.
+pub struct EditSession {
+    /// Target file path, exactly as typed by the user.
+    pub file: String,
+    /// Lines so far (starts from the file's existing content, if any).
+    pub buffer: Vec<String>,
+}
+
 /// The kernel shell. Owns the PS/2 decode state machine, the line buffer,
-/// the current working directory, and the command history.
+/// the current working directory, the command history, and the editor.
 pub struct Shell {
     keyboard: Keyboard<layouts::Us104Key, ScancodeSet1>,
     line: String,
     cwd: Vec<String>,
     history: Vec<String>,
     hist_index: Option<usize>,
+    mode: Mode,
+    edit: Option<EditSession>,
 }
 
 impl Shell {
@@ -34,6 +53,8 @@ impl Shell {
             cwd: Vec::new(),
             history: Vec::new(),
             hist_index: None,
+            mode: Mode::Shell,
+            edit: None,
         }
     }
 
@@ -44,6 +65,83 @@ impl Shell {
             Ok(Some(key_event)) => self.keyboard.process_keyevent(key_event),
             _ => None,
         };
+        if self.mode == Mode::Edit {
+            self.edit_key(key);
+        } else {
+            self.shell_key(key);
+        }
+    }
+
+    /// Key handling inside `edit <file>` mode.
+    fn edit_key(&mut self, key: Option<DecodedKey>) {
+        match key {
+            Some(DecodedKey::Unicode('\n')) => {
+                let entered = core::mem::take(&mut self.line);
+                let entered = entered.trim_end().to_string();
+                if entered == "." {
+                    self.edit_save();
+                } else if entered == ":q" || entered == ":d" {
+                    println!();
+                    println!("edit: discarded.");
+                    self.mode = Mode::Shell;
+                    self.edit = None;
+                    self.show_prompt();
+                } else {
+                    if let Some(session) = self.edit.as_mut() {
+                        session.buffer.push(entered);
+                    }
+                    println!();
+                }
+            }
+            Some(DecodedKey::Unicode('\u{8}')) => {
+                if self.line.pop().is_some() {
+                    print!("\u{8} \u{8}");
+                }
+            }
+            Some(DecodedKey::Unicode(c)) if c.is_ascii_graphic() || c == ' ' => {
+                if self.line.len() < 200 {
+                    self.line.push(c);
+                    print!("{}", c);
+                }
+            }
+            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Escape)) => {
+                println!();
+                println!("edit: discarded (Esc).");
+                self.mode = Mode::Shell;
+                self.edit = None;
+                self.show_prompt();
+            }
+            _ => {}
+        }
+    }
+
+    /// Saves the edit buffer back to the filesystem and leaves edit mode.
+    fn edit_save(&mut self) {
+        let session = match self.edit.take() {
+            Some(s) => s,
+            None => return,
+        };
+        let content = session.buffer.join("\n");
+        match fs::write_file(&self.cwd, &session.file, &content, false) {
+            Ok(()) => {
+                println!();
+                println!(
+                    "edit: saved {} lines to {}",
+                    session.buffer.len(),
+                    session.file
+                );
+            }
+            Err(e) => {
+                println!();
+                println!("edit: {}: {}", session.file, e);
+            }
+        }
+        self.mode = Mode::Shell;
+        self.show_prompt();
+    }
+
+    /// Key handling in normal shell mode.
+    fn shell_key(&mut self, key: Option<DecodedKey>) {
         match key {
             Some(DecodedKey::Unicode('\n')) => {
                 let line = core::mem::take(&mut self.line);
@@ -107,9 +205,42 @@ impl Shell {
         print!("{}", new_line);
     }
 
-    /// Prints the prompt with its name and a fresh line.
+    /// Prints the prompt for the current mode.
     pub fn show_prompt(&self) {
-        print!("rustix> ");
+        match (&self.mode, &self.edit) {
+            (Mode::Edit, Some(session)) => print!("edit({})> ", session.file),
+            _ => print!("rustix> "),
+        }
+    }
+
+    /// Enters the line editor: loads the file (if it exists), appends new
+    /// lines until `.`, then saves. `:q` or Esc discards.
+    fn cmd_edit(&mut self, path: &str) {
+        if path.is_empty() {
+            println!("edit: usage: edit <file>");
+            return;
+        }
+        let target = fs::resolve(&self.cwd, path);
+        match fs::kind_at(&target) {
+            Some(fs::Kind::Dir) => {
+                println!("edit: {}: is a directory", path);
+                return;
+            }
+            _ => {}
+        }
+        let buffer: Vec<String> = match fs::read_file(&self.cwd, path) {
+            Ok(text) => text.lines().map(String::from).collect(),
+            Err(_) => Vec::new(),
+        };
+        println!(
+            "edit: {} - type lines, '.' on its own line saves, ':q' or Esc discards",
+            path
+        );
+        self.mode = Mode::Edit;
+        self.edit = Some(EditSession {
+            file: String::from(path),
+            buffer,
+        });
     }
 
     /// Executes one completed input line (interactive path).
@@ -161,7 +292,8 @@ impl Shell {
                 for (i, entry) in self.history.iter().enumerate() {
                     println!("{:>3}  {}", i + 1, entry);
                 }
-            },
+            }
+            "edit" => self.cmd_edit(args),,
             "random" => {
                 let max = args
                     .split_whitespace()
@@ -352,6 +484,7 @@ impl Shell {
         println!("  sleep <ms>        pause the shell for a while");
         println!("  random [max]      a hardware-seeded random number");
         println!("  history           previous commands (also: Up / Down keys)");
+        println!("  edit <file>       mini editor: type lines, '.' saves, Esc quits");
         println!("  cpuinfo           vendor, brand and CPU feature flags");
         println!("  lspci             list devices on the PCI bus");
         println!("  date              wall-clock time from the CMOS RTC");
