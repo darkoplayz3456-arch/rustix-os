@@ -13,10 +13,14 @@
 #![reexport_test_harness_main = "test_main"]
 
 pub mod gdt;
+pub mod heap;
 pub mod input;
 pub mod interrupts;
+pub mod mem;
 pub mod serial;
 pub mod vga;
+
+extern crate alloc;
 
 use core::panic::PanicInfo;
 
@@ -101,7 +105,10 @@ use bootloader::{BootInfo, entry_point};
 entry_point!(test_kernel_main);
 
 #[cfg(test)]
-fn test_kernel_main(_boot_info: &'static BootInfo) -> ! {
+fn test_kernel_main(boot_info: &'static BootInfo) -> ! {
+    init();
+    // tests use Box/Vec, so the heap must exist in test runs too
+    unsafe { heap::init_from_boot_info(boot_info) }.expect("heap init failed");
     test_main();
     hlt_loop();
 }
