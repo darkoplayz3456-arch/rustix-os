@@ -1,7 +1,9 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 07/20: "Time begins when the first timer interrupt fires."
-//! PIC remapped, PIT ticking, and the kernel counts every tick.
+//! Phrase 08/20: "An operating system that ignores its keyboard hears
+//! nothing."
+//! PS/2 scancodes are queued by the IRQ handler and decoded into real
+//! characters — the kernel echoes what you type.
 
 #![no_std]
 #![no_main]
@@ -11,6 +13,8 @@
 
 use bootloader::{BootInfo, entry_point};
 use core::panic::PanicInfo;
+use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
+use rustix::print;
 use rustix::println;
 use rustix::serial_println;
 use x86_64::instructions::hlt;
@@ -19,32 +23,38 @@ entry_point!(kernel_main);
 
 fn kernel_main(_boot_info: &'static BootInfo) -> ! {
     rustix::init();
-    serial_println!("Rustix v0.0.7 (phrase 07/20) boot log");
-    serial_println!("phrase: \"Time begins when the first timer interrupt fires.\"");
+    serial_println!("Rustix v0.0.8 (phrase 08/20) boot log");
+    serial_println!("phrase: \"An operating system that ignores its keyboard hears nothing.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.7 (phrase 07/20)");
-    println!("\"Time begins when the first timer interrupt fires.\"");
+    println!("Rustix v0.0.8 (phrase 08/20)");
+    println!("\"An operating system that ignores its keyboard hears nothing.\"");
     println!();
-    println!("PIC remapped; PIT timer interrupt enabled (about 18.2 Hz).");
-    let t0 = rustix::interrupts::ticks();
-    for _ in 0..1_000_000 {
-        x86_64::instructions::hlt();
-    }
-    println!(
-        "Waited a while: {} timer ticks so far.",
-        rustix::interrupts::ticks() - t0
-    );
+    println!("PS/2 keyboard driver online - type something!");
+    println!();
 
     #[cfg(test)]
     test_main();
 
-    hlt_loop();
-}
-
-/// The kernel's idle state: park the CPU until the next interrupt arrives.
-fn hlt_loop() -> ! {
+    // Decode scancodes from the queue and echo the characters typed.
+    let mut keyboard = Keyboard::new(
+        ScancodeSet1::new(),
+        layouts::Us104Key,
+        HandleControl::Ignore,
+    );
     loop {
-        hlt();
+        match rustix::input::pop_scancode() {
+            Some(scancode) => {
+                if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
+                    if let Some(key) = keyboard.process_keyevent(key_event) {
+                        match key {
+                            DecodedKey::Unicode(character) => print!("{}", character),
+                            DecodedKey::RawKey(_key) => {}
+                        }
+                    }
+                }
+            }
+            None => hlt(),
+        }
     }
 }
 
@@ -53,7 +63,7 @@ fn hlt_loop() -> ! {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     println!("KERNEL PANIC: {}", info);
-    hlt_loop();
+    rustix::hlt_loop();
 }
 
 #[cfg(test)]

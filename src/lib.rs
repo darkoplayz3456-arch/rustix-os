@@ -13,6 +13,7 @@
 #![reexport_test_harness_main = "test_main"]
 
 pub mod gdt;
+pub mod input;
 pub mod interrupts;
 pub mod serial;
 pub mod vga;
