@@ -18,6 +18,7 @@ pub mod input;
 pub mod interrupts;
 pub mod mem;
 pub mod serial;
+pub mod shell;
 pub mod vga;
 
 extern crate alloc;

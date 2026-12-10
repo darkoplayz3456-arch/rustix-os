@@ -1,8 +1,8 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 10/20: "Freed memory should become usable memory."
-//! A free-list allocator replaces the bump allocator: dropped allocations
-//! return to the heap, and the kernel can report its own memory stats.
+//! Phrase 11/20: "An operating system without a shell is a demo, not a
+//! home."
+//! The keyboard echo becomes a shell: prompt, line editing, dispatch.
 
 #![no_std]
 #![no_main]
@@ -15,8 +15,6 @@ extern crate alloc;
 use alloc::boxed::Box;
 use bootloader::{BootInfo, entry_point};
 use core::panic::PanicInfo;
-use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
-use rustix::print;
 use rustix::println;
 use rustix::serial_println;
 use x86_64::instructions::hlt;
@@ -26,11 +24,11 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
-    serial_println!("Rustix v0.0.10 (phrase 10/20) boot log");
-    serial_println!("phrase: \"Freed memory should become usable memory.\"");
+    serial_println!("Rustix v0.0.11 (phrase 11/20) boot log");
+    serial_println!("phrase: \"An operating system without a shell is a demo, not a home.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.10 (phrase 10/20)");
-    println!("\"Freed memory should become usable memory.\"");
+    println!("Rustix v0.0.11 (phrase 11/20)");
+    println!("\"An operating system without a shell is a demo, not a home.\"");
     println!();
     println!("Heap online (512 KiB, free-list allocator).");
     let (_, free_before) = rustix::heap::stats();
@@ -43,30 +41,17 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         free_before, free_during, free_after
     );
     println!();
-    println!("PS/2 keyboard driver online - type something!");
+    println!("Shell online. Type a command (commands arrive in phrase 12).");
     println!();
 
     #[cfg(test)]
     test_main();
 
-    // Decode scancodes from the queue and echo the characters typed.
-    let mut keyboard = Keyboard::new(
-        ScancodeSet1::new(),
-        layouts::Us104Key,
-        HandleControl::Ignore,
-    );
+    let mut shell = rustix::shell::Shell::new();
+    shell.show_prompt();
     loop {
         match rustix::input::pop_scancode() {
-            Some(scancode) => {
-                if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
-                    if let Some(key) = keyboard.process_keyevent(key_event) {
-                        match key {
-                            DecodedKey::Unicode(character) => print!("{}", character),
-                            DecodedKey::RawKey(_key) => {}
-                        }
-                    }
-                }
-            }
+            Some(scancode) => shell.process_scancode(scancode),
             None => hlt(),
         }
     }
