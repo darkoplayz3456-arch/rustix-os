@@ -46,10 +46,38 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     println!("  Type 'help' for commands, 'phrases' for this kernel's story.");
     println!();
 
+    // Phrase 25: the init system. Configuration lives in files: /etc/motd
+    // is the message of the day, /etc/init.rsh runs at every boot.
+    let mut shell = rustix::shell::Shell::new();
+    let empty: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+    let _ = rustix::fs::write_file(
+        &empty,
+        "/etc/motd",
+        "Welcome to Rustix - the tiny OS that grows one phrase at a time.",
+        false,
+    );
+    let _ = rustix::fs::write_file(
+        &empty,
+        "/etc/init.rsh",
+        "echo [init] boot tasks complete\nuptime\necho [init] type 'help' to explore",
+        false,
+    );
+    if let Ok(motd) = rustix::fs::read_file(&empty, "/etc/motd") {
+        println!("{}", motd);
+        println!();
+    }
+    if let Ok(script) = rustix::fs::read_file(&empty, "/etc/init.rsh") {
+        serial_println!("--- init: executing /etc/init.rsh ---");
+        for line in script.lines() {
+            serial_println!("[init] {}", line);
+            shell.exec_line(line);
+        }
+        serial_println!("--- init done ---");
+    }
+
     #[cfg(test)]
     test_main();
 
-    let mut shell = rustix::shell::Shell::new();
     shell.show_prompt();
     loop {
         match rustix::input::pop_scancode() {

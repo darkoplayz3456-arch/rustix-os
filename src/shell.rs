@@ -67,10 +67,16 @@ impl Shell {
         print!("rustix> ");
     }
 
-    /// Executes one completed input line.
+    /// Executes one completed input line (interactive path).
     fn run_line(&mut self, line: &str) {
         println!();
         serial_println!("shell: {:?}", line);
+        self.exec_line(line);
+    }
+
+    /// Runs one command line: parsing + dispatch. Also used by the init
+    /// system to execute /etc/init.rsh at boot, and by tests.
+    pub fn exec_line(&mut self, line: &str) {
         let line = line.trim();
         if line.is_empty() {
             return;
