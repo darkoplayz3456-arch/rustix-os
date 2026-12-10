@@ -24,6 +24,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::mem::record_memory_map(boot_info) };
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
+    rustix::mouse::init();
     rustix::proc::init();
 
     // The banner always shows the latest phrase: the kernel's identity is

@@ -294,6 +294,17 @@ impl Shell {
                 }
             }
             "edit" => self.cmd_edit(args),
+            "mouse" => {
+                let m = crate::mouse::state();
+                println!(
+                    "cursor at ({}, {}) on the 80x25 text grid | buttons: {}{}",
+                    m.x,
+                    m.y,
+                    if m.left { "LEFT " } else { "" },
+                    if m.right { "RIGHT" } else { "none " }
+                );
+                println!("(move the mouse, then run 'mouse' again)");
+            }
             "status" => {
                 let ticks = crate::interrupts::ticks();
                 let (heap_total, heap_free) = crate::heap::stats();
@@ -396,6 +407,7 @@ impl Shell {
         println!("  edit <file>       mini editor: type lines, '.' saves, Esc quits");
         println!("  status            one-screen kernel dashboard");
         println!("  demo              draw panels and progress bars");
+        println!("  mouse             cursor position on the text grid");
         println!("  cpuinfo           vendor, brand and CPU feature flags");
         println!("  lspci             list devices on the PCI bus");
         println!("  date              wall-clock time from the CMOS RTC");
