@@ -63,51 +63,49 @@ fn read_once() -> DateTime {
     // wait for the update-in-progress flag to clear
     while read_register(0x0A) & 0x80 != 0 {}
 
-    let second = read_register(0x00);
-    let minute = read_register(0x02);
-    let hour = read_register(0x04);
-    let day = read_register(0x07);
-    let month = read_register(0x08);
-    let year = read_register(0x09);
-    let century = read_register(0x32);
+    let mut second = read_register(0x00);
+    let mut minute = read_register(0x02);
+    let mut hour = read_register(0x04);
+    let mut day = read_register(0x07);
+    let mut month = read_register(0x08);
+    let mut year = read_register(0x09);
+    let mut century = read_register(0x32);
     let status_b = read_register(0x0B);
 
     let is_bcd = status_b & 0x04 == 0;
     let is_24h = status_b & 0x02 != 0;
 
-    let mut sec = second;
-    let mut min = minute;
-    let mut hr = hour;
     if is_bcd {
-        sec = bcd_to_binary(sec);
-        min = bcd_to_binary(min);
-        hr = bcd_to_binary(hr & 0x7f);
+        second = bcd_to_binary(second);
+        minute = bcd_to_binary(minute);
+        hour = bcd_to_binary(hour & 0x7f);
+        day = bcd_to_binary(day);
+        month = bcd_to_binary(month);
+        year = bcd_to_binary(year);
+        century = if century != 0 { bcd_to_binary(century) } else { 0 };
     }
 
     if !is_24h {
         let pm = hour & 0x80 != 0;
-        hr %= 12;
+        hour %= 12;
         if pm {
-            hr += 12;
+            hour += 12;
         }
     }
 
-    let mut full_year = 2000u16 + year as u16;
-    if century != 0 {
-        full_year = if is_bcd {
-            (bcd_to_binary(century) as u16) * 100 + year as u16
-        } else {
-            (century as u16) * 100 + year as u16
-        };
-    }
+    let full_year = if century != 0 {
+        (century as u16) * 100 + year as u16
+    } else {
+        2000u16 + year as u16
+    };
 
     DateTime {
         year: full_year,
-        month: month,
-        day: day,
-        hour: hr,
-        minute: min,
-        second: sec,
+        month,
+        day,
+        hour,
+        minute,
+        second,
     }
 }
 

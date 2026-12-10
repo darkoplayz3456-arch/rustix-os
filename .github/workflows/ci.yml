@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nightly Rust with rust-src and llvm-tools
+        run: |
+          rustup toolchain install nightly --profile minimal \
+            --component rust-src --component llvm-tools-preview
+          rustup default nightly
+          cargo install bootimage
+
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
+
+      - name: Build kernel
+        run: cargo build
+
+      - name: Run on-metal tests (boots the kernel in QEMU)
+        run: cargo test
+
+      - name: Build release boot image
+        run: cargo bootimage --release
+
+      - name: Upload boot image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootimage-rustix
+          path: target/x86_64-rustix/release/bootimage-rustix.bin

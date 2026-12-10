@@ -29,8 +29,8 @@ extern crate alloc;
 
 use core::panic::PanicInfo;
 
-/// Kernel version, bumped with every phrase.
-pub const VERSION: &str = "0.0.19";
+/// Kernel version: 20 phrases complete.
+pub const VERSION: &str = "0.1.0";
 
 /// The twenty phrases this kernel was built with, one per commit, in
 /// order. Booting logs them; `phrases` lists them in the shell.

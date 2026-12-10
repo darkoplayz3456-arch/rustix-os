@@ -173,7 +173,8 @@ macro_rules! println {
     ($($arg:tt)*) => ($crate::print!("{}\n", format_args!($($arg)*)));
 }
 
-/// Prints a formatted string to the VGA buffer, without re-entrant races.
+/// Prints a formatted string to the VGA buffer and mirrors it to the
+/// serial console, so headless runs (and CI) see everything on screen.
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments) {
     use core::fmt::Write;
@@ -181,5 +182,6 @@ pub fn _print(args: fmt::Arguments) {
 
     interrupts::without_interrupts(|| {
         WRITER.lock().write_fmt(args).unwrap();
+        crate::serial::_print(args);
     });
 }

@@ -267,9 +267,10 @@ impl Shell {
 
     /// Kernel self-description.
     fn cmd_about(&self) {
-        println!("Rustix v0.0.12 - a tiny operating system kernel written in Rust.");
+        println!("Rustix v{} - a tiny operating system kernel written in Rust.", crate::VERSION);
         println!("Boots from its own disk image, runs a VGA console, PS/2 keyboard,");
-        println!("PIT timer, PIC interrupts, a free-list heap, and this shell.");
+        println!("PIT timer, PIC interrupts, a free-list heap, an in-memory");
+        println!("filesystem, a process table, and this shell.");
         println!("Built slowly, one phrase per commit, 20 phrases in total.");
     }
 }
