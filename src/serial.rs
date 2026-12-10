@@ -31,7 +31,7 @@ pub fn _print(args: ::core::fmt::Arguments) {
 
 /// Like `print!` in the standard library, but writes to the serial port.
 #[macro_export]
-macro_rules! sprint {
+macro_rules! serial_print {
     ($($arg:tt)*) => {
         $crate::serial::_print(format_args!($($arg)*));
     };
@@ -39,9 +39,9 @@ macro_rules! sprint {
 
 /// Like `println!` in the standard library, but writes to the serial port.
 #[macro_export]
-macro_rules! sprintln {
-    () => ($crate::sprint!("\n"));
-    ($fmt:expr) => ($crate::sprint!(concat!($fmt, "\n")));
-    ($fmt:expr, $($arg:tt)*) => ($crate::sprint!(
+macro_rules! serial_println {
+    () => ($crate::serial_print!("\n"));
+    ($fmt:expr) => ($crate::serial_print!(concat!($fmt, "\n")));
+    ($fmt:expr, $($arg:tt)*) => ($crate::serial_print!(
         concat!($fmt, "\n"), $($arg)*));
 }
