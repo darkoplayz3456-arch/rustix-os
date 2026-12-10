@@ -5,8 +5,6 @@
 //! `Box`, `Vec`, `BTreeMap` and friends become usable kernel-side.
 
 use crate::mem;
-use alloc::alloc::{GlobalAlloc, Layout};
-use core::ptr::NonNull;
 use x86_64::{
     VirtAddr,
     structures::paging::{
@@ -15,6 +13,7 @@ use x86_64::{
 };
 
 pub mod bump;
+pub mod linked_list;
 
 /// Virtual start address of the kernel heap (chosen well away from
 /// everything the bootloader maps).
@@ -22,9 +21,16 @@ pub const HEAP_START: usize = 0x_4444_4444_0000;
 /// Size of the kernel heap: 512 KiB.
 pub const HEAP_SIZE: usize = 512 * 1024;
 
-/// The global allocator: a bump allocator in this phrase.
+/// The global allocator: a free-list allocator that reuses freed memory.
 #[global_allocator]
-static ALLOCATOR: Locked<bump::BumpAllocator> = Locked::new(bump::BumpAllocator::new());
+static ALLOCATOR: Locked<linked_list::LinkedListAllocator> =
+    Locked::new(linked_list::LinkedListAllocator::new());
+
+/// Returns (heap_size, free_bytes) so commands like `free` can report it.
+pub fn stats() -> (usize, usize) {
+    let free = ALLOCATOR.lock().free_bytes();
+    (HEAP_SIZE, free)
+}
 
 /// Maps all heap pages and hands the region to the allocator.
 pub fn init_heap(
@@ -81,7 +87,7 @@ impl<A> Locked<A> {
         }
     }
 
-    pub fn lock(&self) -> spin::MutexGuard<A> {
+    pub fn lock(&self) -> spin::MutexGuard<'_, A> {
         self.inner.lock()
     }
 }
@@ -96,7 +102,7 @@ pub fn align_up(addr: usize, align: usize) -> usize {
 #[test_case]
 fn test_heap_allocation() {
     use alloc::vec::Vec;
-    // allocate a lot; the bump allocator must hand out sequential memory
+    // allocate a lot; the allocator must hand out sequential memory
     let mut heap_values = Vec::new();
     for i in 0..500 {
         heap_values.push(i);
@@ -105,4 +111,17 @@ fn test_heap_allocation() {
     for (i, value) in heap_values.iter().enumerate() {
         assert_eq!(i as u64, *value);
     }
+}
+
+#[test_case]
+fn test_heap_deallocation_reclaims_memory() {
+    use alloc::boxed::Box;
+    let (_, free_before) = stats();
+    {
+        let _big = Box::new([0u8; 4096]);
+        let (_, free_during) = stats();
+        assert!(free_during < free_before, "allocation must reduce free bytes");
+    } // dropped here -> back on the free list
+    let (_, free_after) = stats();
+    assert!(free_after >= free_before, "freed memory must be reusable");
 }

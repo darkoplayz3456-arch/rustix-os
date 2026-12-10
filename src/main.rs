@@ -1,8 +1,8 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 09/20: "A heap turns memory into possibility."
-//! Paging init, frame allocator, and a bump-allocated heap: `Box`, `Vec`
-//! and friends now work inside the kernel.
+//! Phrase 10/20: "Freed memory should become usable memory."
+//! A free-list allocator replaces the bump allocator: dropped allocations
+//! return to the heap, and the kernel can report its own memory stats.
 
 #![no_std]
 #![no_main]
@@ -12,7 +12,7 @@
 
 extern crate alloc;
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 use bootloader::{BootInfo, entry_point};
 use core::panic::PanicInfo;
 use pc_keyboard::{DecodedKey, HandleControl, Keyboard, ScancodeSet1, layouts};
@@ -26,19 +26,22 @@ entry_point!(kernel_main);
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rustix::init();
     unsafe { rustix::heap::init_from_boot_info(boot_info) }.expect("heap initialization failed");
-    serial_println!("Rustix v0.0.9 (phrase 09/20) boot log");
-    serial_println!("phrase: \"A heap turns memory into possibility.\"");
+    serial_println!("Rustix v0.0.10 (phrase 10/20) boot log");
+    serial_println!("phrase: \"Freed memory should become usable memory.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.9 (phrase 09/20)");
-    println!("\"A heap turns memory into possibility.\"");
+    println!("Rustix v0.0.10 (phrase 10/20)");
+    println!("\"Freed memory should become usable memory.\"");
     println!();
-    println!("Heap online (512 KiB, bump allocator). Box and Vec work now:");
-    let heap_box = Box::new(41.5);
-    let mut heap_vec = Vec::new();
-    heap_vec.push(1);
-    heap_vec.push(2);
-    heap_vec.push(3);
-    println!("Box on the heap: {:?}, Vec on the heap: {:?}", heap_box, heap_vec);
+    println!("Heap online (512 KiB, free-list allocator).");
+    let (_, free_before) = rustix::heap::stats();
+    let big = Box::new([0u8; 16384]);
+    let (_, free_during) = rustix::heap::stats();
+    drop(big);
+    let (_, free_after) = rustix::heap::stats();
+    println!(
+        "Allocated 16 KiB and dropped it: free {} -> {} -> {} bytes.",
+        free_before, free_during, free_after
+    );
     println!();
     println!("PS/2 keyboard driver online - type something!");
     println!();

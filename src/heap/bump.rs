@@ -1,8 +1,12 @@
 //! The bump allocator: hands out memory linearly from the heap start.
 //!
+//! Kept for reference and history: phrase 09 ran on this allocator; the
+//! linked-list allocator took over in phrase 10.
+//!
 //! Deallocation only works when *all* allocations are freed (the pointer
-//! rewinds to the heap start); otherwise memory is never reclaimed. The
-//! next phrase replaces it with a real free-list allocator.
+//! rewinds to the heap start); otherwise memory is never reclaimed.
+
+#![allow(dead_code)]
 
 use super::{Locked, align_up};
 use alloc::alloc::{GlobalAlloc, Layout};
@@ -32,12 +36,10 @@ impl BumpAllocator {
     /// given heap bounds are valid and that the heap is unused. This method
     /// must be called only once.
     pub unsafe fn init(&mut self, heap_start: usize, heap_size: usize) {
-        unsafe {
-            self.heap_start = heap_start;
-            self.heap_end = heap_start.checked_add(heap_size).expect("heap overflow");
-            self.next = heap_start;
-            self.allocations = 0;
-        }
+        self.heap_start = heap_start;
+        self.heap_end = heap_start.checked_add(heap_size).expect("heap overflow");
+        self.next = heap_start;
+        self.allocations = 0;
     }
 
     /// Bump-allocates the given layout, or returns `None` when out of memory.
@@ -65,7 +67,7 @@ impl BumpAllocator {
 
 unsafe impl GlobalAlloc for Locked<BumpAllocator> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        unsafe { self.lock().alloc(layout).map_or(core::ptr::null_mut(), |a| a.as_ptr()) }
+        self.lock().alloc(layout).map_or(core::ptr::null_mut(), |a| a.as_ptr())
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
