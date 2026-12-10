@@ -126,6 +126,17 @@ impl Shell {
                 }
                 println!("flags  : {}", info.features.join(" "));
             }
+            "lspci" => {
+                for d in crate::pci::scan() {
+                    println!(
+                        "{} {}: vendor=0x{:04x} device=0x{:04x}",
+                        d.address(),
+                        d.class_name(),
+                        d.vendor_id,
+                        d.device_id
+                    );
+                }
+            }
             "date" => {
                 let dt = crate::rtc::datetime();
                 println!("{} (UTC, read from the CMOS RTC)", dt.as_string());
@@ -285,6 +296,7 @@ impl Shell {
         println!("  sleep <ms>        pause the shell for a while");
         println!("  random [max]      a hardware-seeded random number");
         println!("  cpuinfo           vendor, brand and CPU feature flags");
+        println!("  lspci             list devices on the PCI bus");
         println!("  date              wall-clock time from the CMOS RTC");
         println!("  free / meminfo    heap usage / BIOS memory map");
         println!("  uname / rustfetch kernel identity / system summary");

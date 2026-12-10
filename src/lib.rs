@@ -19,6 +19,7 @@ pub mod heap;
 pub mod input;
 pub mod interrupts;
 pub mod mem;
+pub mod pci;
 pub mod power;
 pub mod proc;
 pub mod rng;
@@ -32,11 +33,11 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 /// Kernel version, bumped with every phrase.
-pub const VERSION: &str = "0.0.23";
+pub const VERSION: &str = "0.0.24";
 
 /// The phrases this kernel was built with, one per commit, in order.
 /// Booting logs them; `phrases` lists them in the shell.
-pub const PHRASES: [(&str, &str); 23] = [
+pub const PHRASES: [(&str, &str); 24] = [
     ("01", "Every OS begins as a program that refuses to crash."),
     ("02", "If you can write one byte to a screen, you can write a line."),
     ("03", "The serial port is the kernel's window into the world."),
@@ -60,6 +61,7 @@ pub const PHRASES: [(&str, &str); 23] = [
     ("21", "A kernel that can wait can schedule."),
     ("22", "Randomness is already inside the machine."),
     ("23", "The kernel should name its CPU."),
+    ("24", "Every device announces itself on the PCI bus."),
 ];
 
 /// Brings the kernel to a state where CPU exceptions and hardware
