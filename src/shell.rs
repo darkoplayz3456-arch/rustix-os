@@ -319,6 +319,27 @@ impl Shell {
                 );
                 println!("  pci    : {} devices on bus 0", crate::pci::scan().len());
             }
+            "demo" => {
+                use crate::vga::Color;
+                use crate::vga::Color::*;
+                crate::vga::clear_screen(Color::Black, Color::Black);
+                crate::vga::draw_panel(6, 1, 44, 5, " Rustix UI toolkit (phrase 29) ", LightCyan, Color::Black);
+                let (total, free) = crate::heap::stats();
+                let used_pct = ((total - free) * 100 / total.max(1)) as usize;
+                crate::vga::draw_panel(6, 7, 44, 5, " heap ", LightGreen, Color::Black);
+                crate::vga::draw_progress(9, 9, 38, used_pct, Yellow, Color::Black);
+                crate::vga::write_text_at(9, 10, "used / 512 KiB kernel heap", LightGray, Color::Black);
+                let rnd = crate::rng::below(101) as usize;
+                crate::vga::draw_panel(6, 13, 44, 5, " demo load (from phrase 22 rng) ", Pink, Color::Black);
+                crate::vga::draw_progress(9, 15, 38, rnd, LightRed, Color::Black);
+                crate::vga::write_text_at(
+                    6,
+                    20,
+                    "demo: press Enter for a fresh prompt, 'help' for commands",
+                    LightGray,
+                    Color::Black,
+                );
+            }
             _ => println!(
                 "rustix: unknown command: '{}'. Type 'help' for the command list.",
                 cmd
@@ -374,6 +395,7 @@ impl Shell {
         println!("  history           previous commands (also: Up / Down keys)");
         println!("  edit <file>       mini editor: type lines, '.' saves, Esc quits");
         println!("  status            one-screen kernel dashboard");
+        println!("  demo              draw panels and progress bars");
         println!("  cpuinfo           vendor, brand and CPU feature flags");
         println!("  lspci             list devices on the PCI bus");
         println!("  date              wall-clock time from the CMOS RTC");

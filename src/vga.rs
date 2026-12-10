@@ -142,6 +142,82 @@ impl fmt::Write for Writer {
     }
 }
 
+impl Writer {
+    /// Writes one character directly at (col, row) without moving the
+    /// cursor: the primitive behind the panel/progress widgets below.
+    fn write_char_at(&mut self, col: usize, row: usize, byte: u8, color: ColorCode) {
+        if col < BUFFER_WIDTH && row < BUFFER_HEIGHT {
+            self.buffer.chars[row][col].write(ScreenChar {
+                ascii_character: byte,
+                color_code: color,
+            });
+        }
+    }
+}
+
+/// Draws a bordered panel with a title: the kernel's first UI widget.
+/// Pure ASCII (`+`, `-`, `|`), drawn straight into the text buffer.
+pub fn draw_panel(x: usize, y: usize, w: usize, h: usize, title: &str, fg: Color, bg: Color) {
+    if w < 4 || h < 3 || x + w > BUFFER_WIDTH || y + h > BUFFER_HEIGHT {
+        return;
+    }
+    let mut writer = WRITER.lock();
+    let color = ColorCode::new(fg, bg);
+    for row in y..y + h {
+        for col in x..x + w {
+            let edge = row == y || row == y + h - 1 || col == x || col == x + w - 1;
+            let vertical_edge = (col == x || col == x + w - 1) && !(row == y || row == y + h - 1);
+            let byte = if vertical_edge {
+                b'|'
+            } else if edge {
+                b'-'
+            } else {
+                b' '
+            };
+            writer.write_char_at(col, row, byte, color);
+        }
+    }
+    writer.write_char_at(x, y, b'+', color);
+    writer.write_char_at(x + w - 1, y, b'+', color);
+    writer.write_char_at(x, y + h - 1, b'+', color);
+    writer.write_char_at(x + w - 1, y + h - 1, b'+', color);
+    for (i, b) in title.bytes().take(w - 4).enumerate() {
+        writer.write_char_at(x + 2 + i, y, b, color);
+    }
+}
+
+/// Draws a progress bar of total width `w`: `[####     ]  40%`.
+pub fn draw_progress(x: usize, y: usize, w: usize, pct: usize, fg: Color, bg: Color) {
+    if w < 8 || x + w > BUFFER_WIDTH || y >= BUFFER_HEIGHT {
+        return;
+    }
+    let mut writer = WRITER.lock();
+    let color = ColorCode::new(fg, bg);
+    let inner = w - 7; // brackets + 4-char percent field
+    let pct = pct.min(100);
+    let filled = inner * pct / 100;
+    writer.write_char_at(x, y, b'[', color);
+    for i in 0..inner {
+        let byte = if i < filled { b'#' } else { b' ' };
+        writer.write_char_at(x + 1 + i, y, byte, color);
+    }
+    writer.write_char_at(x + 1 + inner, y, b']', color);
+    let text = alloc::format!("{:>4}%", pct);
+    for (i, b) in text.bytes().enumerate() {
+        writer.write_char_at(x + 2 + inner + i, y, b, color);
+    }
+}
+
+/// Writes a text line at a fixed screen position (no cursor movement, no
+/// scrolling): labels and footnotes for panels.
+pub fn write_text_at(x: usize, y: usize, text: &str, fg: Color, bg: Color) {
+    let mut writer = WRITER.lock();
+    let color = ColorCode::new(fg, bg);
+    for (i, b) in text.bytes().take(BUFFER_WIDTH - x).enumerate() {
+        writer.write_char_at(x + i, y, b, color);
+    }
+}
+
 /// Clears the whole screen in the given color pair.
 pub fn clear_screen(foreground: Color, background: Color) {
     WRITER.lock().set_color(foreground, background);
