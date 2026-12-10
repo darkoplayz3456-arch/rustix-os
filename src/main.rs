@@ -1,7 +1,7 @@
 //! Rustix — a tiny operating system kernel written in Rust.
 //!
-//! Phrase 06/20: "When memory is missing, the kernel must say exactly where."
-//! Page faults now print the faulting address (CR2) and error code.
+//! Phrase 07/20: "Time begins when the first timer interrupt fires."
+//! PIC remapped, PIT ticking, and the kernel counts every tick.
 
 #![no_std]
 #![no_main]
@@ -19,13 +19,21 @@ entry_point!(kernel_main);
 
 fn kernel_main(_boot_info: &'static BootInfo) -> ! {
     rustix::init();
-    serial_println!("Rustix v0.0.6 (phrase 06/20) boot log");
-    serial_println!("phrase: \"When memory is missing, the kernel must say exactly where.\"");
+    serial_println!("Rustix v0.0.7 (phrase 07/20) boot log");
+    serial_println!("phrase: \"Time begins when the first timer interrupt fires.\"");
     rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
-    println!("Rustix v0.0.6 (phrase 06/20)");
-    println!("\"When memory is missing, the kernel must say exactly where.\"");
+    println!("Rustix v0.0.7 (phrase 07/20)");
+    println!("\"Time begins when the first timer interrupt fires.\"");
     println!();
-    println!("Exceptions handled: breakpoint, double fault, page fault.");
+    println!("PIC remapped; PIT timer interrupt enabled (about 18.2 Hz).");
+    let t0 = rustix::interrupts::ticks();
+    for _ in 0..1_000_000 {
+        x86_64::instructions::hlt();
+    }
+    println!(
+        "Waited a while: {} timer ticks so far.",
+        rustix::interrupts::ticks() - t0
+    );
 
     #[cfg(test)]
     test_main();

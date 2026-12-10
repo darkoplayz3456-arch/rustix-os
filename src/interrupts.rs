@@ -1,12 +1,38 @@
-//! Phrase 06/20: "When memory is missing, the kernel must say exactly where."
-//! (06) Page faults now report the accessed address and error code before
-//! halting, instead of dying silently.
+//! Phrase 07/20: "Time begins when the first timer interrupt fires."
+//! (07) The 8259 PICs are remapped, the PIT timer is enabled, and every
+//! tick is counted — the kernel has a heartbeat and can measure uptime.
 
 use crate::{gdt, hlt_loop, println};
+use core::sync::atomic::{AtomicU64, Ordering};
 use lazy_static::lazy_static;
+use pic8259::ChainedPics;
 use x86_64::structures::idt::{
     InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode,
 };
+
+pub const PIC_1_OFFSET: u8 = 32;
+pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8;
+
+/// IRQ lines as IDT vectors after remapping (Timer = 32, Keyboard = 33).
+#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
+pub enum InterruptIndex {
+    Timer = PIC_1_OFFSET,
+}
+
+impl InterruptIndex {
+    pub fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The two cascaded 8259 PICs, remapped to vectors 32-47.
+pub static PICS: spin::Mutex<ChainedPics> =
+    spin::Mutex::new(unsafe { ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET) });
+
+/// Total timer interrupts since boot. The PIT runs at its BIOS default
+/// frequency of about 18.2065 Hz.
+static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 
 lazy_static! {
     /// The kernel IDT. Handlers are registered lazily, once, on first boot.
@@ -19,6 +45,7 @@ lazy_static! {
                 .set_handler_fn(double_fault_handler)
                 .set_stack_index(gdt::DOUBLE_FAULT_IST_INDEX);
         }
+        idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt
     };
 }
@@ -27,6 +54,14 @@ lazy_static! {
 pub fn init_idt() {
     IDT.load();
 }
+
+/// Number of timer ticks since boot.
+pub fn ticks() -> u64 {
+    TIMER_TICKS.load(Ordering::Relaxed)
+}
+
+/// Approximate PIT frequency (Hz) set by the BIOS: 1.193182 MHz / 65536.
+pub const TICKS_PER_SECOND: f64 = 18.2065;
 
 /// A breakpoint (`int3`) is a debugging aid, not a crash.
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
@@ -57,8 +92,31 @@ extern "x86-interrupt" fn page_fault_handler(
     hlt_loop();
 }
 
+/// Every timer tick is counted; end-of-interrupt is sent back to the PIC
+/// so the next interrupt can arrive.
+extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
+    unsafe {
+        PICS.lock()
+            .notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
+    }
+}
+
 #[test_case]
 fn test_breakpoint_exception() {
     // invoke a breakpoint exception; returning from it proves the IDT works
     x86_64::instructions::interrupts::int3();
+}
+
+#[test_case]
+fn test_timer_ticks_advance() {
+    // wait (sleeping between interrupts) until at least one timer tick lands
+    let start = ticks();
+    for _ in 0..10_000_000 {
+        x86_64::instructions::hlt();
+        if ticks() > start {
+            return;
+        }
+    }
+    panic!("timer did not tick");
 }

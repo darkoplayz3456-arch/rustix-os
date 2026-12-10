@@ -19,11 +19,13 @@ pub mod vga;
 
 use core::panic::PanicInfo;
 
-/// Brings the kernel to a state where CPU exceptions are handled:
-/// GDT/TSS first, then the IDT.
+/// Brings the kernel to a state where CPU exceptions and hardware
+/// interrupts are handled: GDT/TSS, IDT, PIC remapping, then enable.
 pub fn init() {
     gdt::init();
     interrupts::init_idt();
+    unsafe { interrupts::PICS.lock().initialize() };
+    x86_64::instructions::interrupts::enable();
 }
 
 /// The kernel's idle state: park the CPU until the next interrupt arrives.
