@@ -36,11 +36,11 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 /// Kernel version, bumped with every phrase.
-pub const VERSION: &str = "0.2.1";
+pub const VERSION: &str = "0.2.4";
 
 /// The phrases this kernel was built with, one per commit, in order.
 /// Booting logs them; `phrases` lists them in the shell.
-pub const PHRASES: [(&str, &str); 32] = [
+pub const PHRASES: [(&str, &str); 35] = [
     ("01", "Every OS begins as a program that refuses to crash."),
     ("02", "If you can write one byte to a screen, you can write a line."),
     ("03", "The serial port is the kernel's window into the world."),
@@ -73,6 +73,9 @@ pub const PHRASES: [(&str, &str); 32] = [
     ("30", "The mouse completes the desk."),
     ("31", "A release is a promise kept."),
     ("32", "The desktop is the home screen: one click to everything."),
+    ("33", "Windows that move make the desktop feel alive."),
+    ("34", "Apps are the rooms of the home screen."),
+    ("35", "A desktop should feel like yours - and remember it."),
 ];
 
 /// Brings the kernel to a state where CPU exceptions and hardware

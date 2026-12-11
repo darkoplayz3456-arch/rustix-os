@@ -21,6 +21,30 @@ use crate::vga::Color;
 /// Where the theme persists between boots.
 pub const THEME_PATH: &str = "/etc/theme.rsc";
 
+/// Wallpaper patterns (phrase 35). A pattern is a character and a grid
+/// step; `plain` paints nothing — the calmest option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pattern {
+    pub name: &'static str,
+    pub ch: u8,
+    pub step: usize,
+}
+
+pub const PATTERNS: [Pattern; 4] = [
+    Pattern { name: "dots", ch: b'.', step: 4 },
+    Pattern { name: "blocks", ch: b'#', step: 4 },
+    Pattern { name: "waves", ch: b'~', step: 6 },
+    Pattern { name: "plain", ch: b' ', step: 4 },
+];
+
+pub fn pattern_by_name(name: &str) -> Pattern {
+    PATTERNS
+        .iter()
+        .copied()
+        .find(|p| p.name == name)
+        .unwrap_or(PATTERNS[0])
+}
+
 /// Every color surface the desktop paints, in one Copy-able struct so
 /// render passes can hold a snapshot without borrowing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +133,19 @@ pub fn default_theme() -> Theme {
     PRESETS[0]
 }
 
+impl Theme {
+    /// Two-cell marker for the Settings theme list.
+    pub fn icon_of(&self) -> &'static str {
+        match self.name {
+            "midnight" => "[M]",
+            "terminal" => "[T]",
+            "amber" => "[A]",
+            "paper" => "[P]",
+            _ => "[?]",
+        }
+    }
+}
+
 /// Finds a preset by name; unknown names fall back to the default.
 pub fn by_name(name: &str) -> Theme {
     PRESETS
@@ -134,13 +171,31 @@ pub fn load() -> Theme {
     }
 }
 
-/// Persists a preset to /etc/theme.rsc (creates /etc if needed).
-pub fn save(theme: &Theme) -> Result<(), &'static str> {
+/// Reads `pattern=<name>` from /etc/theme.rsc (dots if absent).
+pub fn load_pattern() -> Pattern {
+    match fs::read_file(&Vec::new(), THEME_PATH) {
+        Ok(text) => {
+            for line in text.lines() {
+                if let Some(name) = line.strip_prefix("pattern=") {
+                    return pattern_by_name(name.trim());
+                }
+            }
+            PATTERNS[0]
+        }
+        Err(_) => PATTERNS[0],
+    }
+}
+
+/// Persists a preset + pattern to /etc/theme.rsc (creates /etc if needed).
+pub fn save(theme: &Theme, pattern: &Pattern) -> Result<(), &'static str> {
     let empty: Vec<String> = Vec::new();
     if fs::kind_at(&empty).is_none() {
         fs::mkdir(&empty, "/etc").ok();
     }
-    let content = format!("preset={}\n# rustix theme file - see docs/UX-RESEARCH.md\n", theme.name);
+    let content = format!(
+        "preset={}\npattern={}\n# rustix theme file - see docs/UX-RESEARCH.md\n",
+        theme.name, pattern.name
+    );
     fs::write_file(&empty, THEME_PATH, &content, false)
 }
 
@@ -161,9 +216,17 @@ fn test_theme_save_and_load_roundtrip() {
     if fs::kind_at(&["etc".into()]) != Some(crate::fs::Kind::Dir) {
         fs::mkdir(&empty, "/etc").expect("mkdir /etc for theme test");
     }
-    save(&by_name("amber")).expect("save theme");
+    save(&by_name("amber"), &pattern_by_name("waves")).expect("save theme");
     assert_eq!(load().name, "amber");
-    // restore the default so other tests keep their expectations
-    save(&default_theme()).expect("restore theme");
+    assert_eq!(load_pattern().name, "waves");
+    // restore the defaults so other tests keep their expectations
+    save(&default_theme(), &PATTERNS[0]).expect("restore theme");
     assert_eq!(load().name, "midnight");
+    assert_eq!(load_pattern().name, "dots");
+}
+
+#[test_case]
+fn test_pattern_lookup_falls_back() {
+    assert_eq!(pattern_by_name("waves").name, "waves");
+    assert_eq!(pattern_by_name("nope").name, "dots");
 }

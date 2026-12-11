@@ -98,3 +98,16 @@ press() function; division by zero shows an honest error. Boot seeds the
 filesystem with /home, /home/user and a welcome /notes.txt so the desktop
 has a home to show. On-metal tests cover calc chains (7+3=10, 10*2=20,
 division by zero), Files navigation round-trips, and Notes type-and-save.
+
+## Phrase 35 — "A desktop should feel like yours — and remember it."
+
+Personalization lands: the Settings app applies the four theme presets
+(Midnight/Terminal/Amber/Paper) live from the keyboard or the mouse, cycles
+four wallpaper patterns (dots/blocks/waves/plain), and persists both to
+/etc/theme.rsc — plain lines a user can cat. Every change gives instant
+feedback (wallpaper repaints, toast confirms) and everything is revertible
+in one click, the explicit anti-dark-pattern rule from the research. A
+first-run welcome overlay shows the six shortcuts that matter exactly once
+(writes /var/firstboot, never nags again). Found and fixed: /notes.txt
+seeding moved into Desktop::enter() (idempotent) so Files and Notes never
+boot without their file.

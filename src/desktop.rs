@@ -273,6 +273,12 @@ pub struct Desktop {
     pub files: FilesState,
     pub notes: NotesState,
     pub calc: CalcState,
+    /// Wallpaper pattern (phrase 35, persisted next to the theme).
+    wall: theme::Pattern,
+    /// Settings app: which theme row the keyboard is on.
+    settings_sel: usize,
+    /// First-run welcome overlay (shown until Enter; never again).
+    welcome: bool,
     last_mouse: (i16, i16, bool),
     toast: Option<(String, u64)>,
     last_blink: u64,
@@ -301,6 +307,9 @@ impl Desktop {
             files: FilesState { cwd: Vec::new(), sel: 0, view: None },
             notes: NotesState { buffer: Vec::new(), loaded: false, saved: false },
             calc: CalcState::new(),
+            wall: theme::load_pattern(),
+            settings_sel: 0,
+            welcome: fs::kind_at(&[String::from("var"), String::from("firstboot")]).is_none(),
             last_mouse: (0, 0, false),
             toast: None,
             last_blink: 0,
@@ -310,6 +319,17 @@ impl Desktop {
     /// Enters the desktop (after the splash): paints everything and greets
     /// the user exactly once — the onboarding moment, never a nag.
     pub fn enter(&mut self) {
+        // the Notes app and the Files browser expect /notes.txt; seed it
+        // idempotently so the desktop never boots without it
+        if fs::kind_at(&[String::from("notes.txt")]).is_none() {
+            let empty: Vec<String> = Vec::new();
+            let _ = fs::write_file(
+                &empty,
+                "/notes.txt",
+                "Welcome to Rustix Notes!\nType here and press F2 to save.\n",
+                false,
+            );
+        }
         serial_println!("desktop: home screen ready ({} theme)", self.theme.name);
         self.show_toast("Welcome to Rustix - Ctrl+Esc opens Start");
         self.render();
@@ -357,6 +377,12 @@ impl Desktop {
     }
 
     fn key_raw(&mut self, code: KeyCode, ctrl: bool) {
+        if self.welcome {
+            if code == KeyCode::Escape {
+                self.dismiss_welcome();
+            }
+            return;
+        }
         if self.menu_open {
             match code {
                 KeyCode::ArrowUp => {
@@ -400,6 +426,20 @@ impl Desktop {
                 self.files_key_raw(code);
             } else if kind == AppKind::Notes && code == KeyCode::F2 {
                 self.notes_save();
+            } else if kind == AppKind::Settings {
+                match code {
+                    KeyCode::ArrowUp => {
+                        self.settings_sel = self.settings_sel.saturating_sub(1)
+                    }
+                    KeyCode::ArrowDown => {
+                        if self.settings_sel + 1 < theme::PRESETS.len() {
+                            self.settings_sel += 1;
+                        }
+                    }
+                    KeyCode::ArrowLeft => self.cycle_pattern(false),
+                    KeyCode::ArrowRight => self.cycle_pattern(true),
+                    _ => {}
+                }
             }
         }
     }
@@ -426,6 +466,13 @@ impl Desktop {
     }
 
     fn key_char(&mut self, ch: char) {
+        // first-run overlay swallows everything except Enter/Esc
+        if self.welcome {
+            if ch == '\n' || ch == '\x1b' {
+                self.dismiss_welcome();
+            }
+            return;
+        }
         // pc_keyboard's Us104Key layout decodes Escape to Unicode 0x1B,
         // so ALL Escape handling lives here, not in key_raw
         if ch == '\x1b' {
@@ -455,6 +502,12 @@ impl Desktop {
                 match kind {
                     AppKind::Files => self.files_key_char(ch),
                     AppKind::Notes => self.notes_key_char(ch),
+                    AppKind::Settings => {
+                        if ch == '\n' {
+                            let name = theme::PRESETS[self.settings_sel].name;
+                            self.apply_preset(&name);
+                        }
+                    }
                     AppKind::Calc => {
                         let key = match ch {
                             '\n' => '=',
@@ -755,6 +808,10 @@ impl Desktop {
     }
 
     fn press(&mut self, cx: usize, cy: usize) {
+        if self.welcome {
+            self.dismiss_welcome();
+            return;
+        }
         // 1. taskbar buttons
         if cy == BAR_Y {
             for (kind, _, col, w) in taskbar_buttons() {
@@ -821,6 +878,17 @@ impl Desktop {
                                 if key == '=' {
                                     serial_println!("calc: = {}", self.calc.cur);
                                 }
+                            }
+                        }
+                        AppKind::Settings => {
+                            // theme rows sit at content rows 1..4
+                            let row = cy - win.y - 3;
+                            if row < theme::PRESETS.len() {
+                                self.settings_sel = row;
+                                let name = theme::PRESETS[row].name;
+                                self.apply_preset(&name);
+                            } else {
+                                self.cycle_pattern(true);
                             }
                         }
                         _ => {}
@@ -899,11 +967,13 @@ impl Desktop {
     /// animations repaint those once at the end).
     fn render_layers(&mut self, skip: Option<usize>) {
         let t = self.theme;
-        // 1. wallpaper: a 4x4 dotted checker — calm texture, not noise
+        // 1. wallpaper: the user's pattern — calm texture, not noise
         vga::fill(t.wall_bg);
-        for row in (0..BAR_Y).step_by(4) {
-            for col in (0..SCREEN_W).step_by(4) {
-                vga::write_cell(col, row, t.wall_char, t.wall_fg, t.wall_bg);
+        if self.wall.ch != b' ' {
+            for row in (0..BAR_Y).step_by(self.wall.step) {
+                for col in (0..SCREEN_W).step_by(self.wall.step) {
+                    vga::write_cell(col, row, self.wall.ch, t.wall_fg, t.wall_bg);
+                }
             }
         }
         // faint brand mark top-left: the desktop belongs to someone
@@ -926,6 +996,11 @@ impl Desktop {
         // 3b. Alt+Tab switcher overlay
         if self.switcher.is_some() {
             self.draw_switcher();
+        }
+
+        // 3c. first-run welcome overlay (the onboarding moment, once)
+        if self.welcome {
+            self.draw_welcome();
         }
 
         // 4. toast (transient notification strip, bottom-right)
@@ -956,6 +1031,109 @@ impl Desktop {
                 ColorCode::new(Color::White, Color::Black),
             );
         }
+    }
+
+    /// First-run overlay: the six shortcuts that matter, once. Writes
+    /// /var/firstboot so it never nags again (the anti-nag rule).
+    fn draw_welcome(&mut self) {
+        let t = self.theme;
+        let w = 44;
+        let h = 11;
+        let x = (SCREEN_W - w) / 2;
+        let y = (BAR_Y - h) / 2;
+        vga::draw_panel(x, y, w, h, " Welcome to Rustix ", t.accent_fg, t.menu_bg);
+        let lines = [
+            "A tiny OS in pure Rust - this is your home screen.",
+            "",
+            "  Ctrl+Esc   open Start (then just type to search)",
+            "  Alt+Tab    switch windows",
+            "  Ctrl+arrows  move / minimize the focused window",
+            "  Esc        close the focused window",
+            "  F1         help (all shortcuts)",
+            "",
+            "     press Enter to start - this tip won't repeat",
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            vga::write_text_at(x + 2, y + 1 + i, line, t.win_fg, t.menu_bg);
+        }
+    }
+
+    fn dismiss_welcome(&mut self) {
+        self.welcome = false;
+        let empty: Vec<String> = Vec::new();
+        let var: Vec<String> = vec![String::from("var")];
+        if fs::kind_at(&var).is_none() {
+            fs::mkdir(&empty, "/var").ok();
+        }
+        fs::write_file(&empty, "/var/firstboot", "seen\n", false).ok();
+        serial_println!("welcome: dismissed");
+        self.render();
+        self.show_toast("Ctrl+Esc opens Start - happy exploring");
+    }
+
+    /// Settings: cycles the wallpaper pattern (Left/Right) and applies
+    /// theme presets (Enter on a row).
+    fn apply_preset(&mut self, name: &str) {
+        self.theme = theme::by_name(name);
+        match theme::save(&self.theme, &self.wall) {
+            Ok(()) => {
+                serial_println!("settings: theme {} applied", name);
+                self.show_toast(&format!("Theme: {}", self.theme.name));
+            }
+            Err(e) => self.show_toast(&format!("settings: {}", e)),
+        }
+        self.render();
+    }
+
+    fn cycle_pattern(&mut self, forward: bool) {
+        let names: Vec<&str> = theme::PATTERNS.iter().map(|p| p.name).collect();
+        let cur = names.iter().position(|n| *n == self.wall.name).unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % names.len()
+        } else {
+            (cur + names.len() - 1) % names.len()
+        };
+        self.wall = theme::PATTERNS[next];
+        match theme::save(&self.theme, &self.wall) {
+            Ok(()) => {
+                serial_println!("settings: pattern {} applied", self.wall.name);
+                self.show_toast(&format!("Wallpaper: {}", self.wall.name));
+            }
+            Err(e) => self.show_toast(&format!("settings: {}", e)),
+        }
+        self.render();
+    }
+
+    /// The Settings app body (phrase 35): themes with Enter, patterns with
+    /// Left/Right — everything revertible, nothing buried.
+    fn draw_settings(&mut self, cx: usize, cy: usize, w: usize, h: usize) {
+        let t = self.theme;
+        vga::write_text_at(
+            cx,
+            cy,
+            "Theme (enter applies, instantly revertible):",
+            Color::DarkGray,
+            t.win_bg,
+        );
+        for (i, preset) in theme::PRESETS.iter().enumerate() {
+            let active = preset.name == self.theme.name;
+            let (fg, bg) = if active {
+                (t.accent_fg, t.accent)
+            } else {
+                (t.win_fg, t.win_bg)
+            };
+            let label = format!(" {} {}", preset.icon_of(), preset.name);
+            for (j, b) in label.bytes().enumerate() {
+                vga::write_cell_code(cx + j, cy + 1 + i, b, ColorCode::new(fg, bg));
+            }
+        }
+        let pattern_row = format!(
+            "Wallpaper: {} (left/right cycles)",
+            self.wall.name
+        );
+        vga::write_text_at(cx, cy + 6, &pattern_row[..pattern_row.len().min(w - 4)], t.win_fg, t.win_bg);
+        let _ = h;
+        vga::write_text_at(cx, cy + 8, "Click a theme or use the keyboard.", Color::DarkGray, t.win_bg);
     }
 
     /// Alt+Tab overlay: centered panel listing visible windows.
@@ -1068,8 +1246,9 @@ impl Desktop {
             AppKind::Monitor => self.draw_monitor(cx, cy, win.w, rows),
             AppKind::Notes => self.draw_notes(cx, cy, win.w, rows),
             AppKind::Calc => self.draw_calc(cx, cy, win.w, rows),
+            AppKind::Settings => self.draw_settings(cx, cy, win.w, rows),
             _ => {
-                let note = format!("The {} app lands in phrase 35.", win.kind.name());
+                let note = format!("The {} app lands in phrase 36.", win.kind.name());
                 vga::write_text_at(cx, cy, &note, t.win_fg, t.win_bg);
                 vga::write_text_at(cx, cy + 1, "Esc closes this window.", Color::DarkGray, t.win_bg);
             }
