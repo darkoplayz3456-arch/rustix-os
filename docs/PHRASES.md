@@ -71,3 +71,16 @@ Us104 layout, so Ctrl+Esc now lives in the Unicode path (the shell editor's
 dead Esc check got the same fix). E2E drives the whole flow over the QEMU
 monitor; on-metal tests cover the taskbar layout, single-instance launches,
 focus-on-close, menu filtering, and the shell exit.
+
+## Phrase 33 — "Windows that move make the desktop feel alive."
+
+The window manager lands: windows minimize ([–] button or Ctrl+Down, the
+Win+Down habit), restore by relaunching, close with a shrink animation, open
+with a grow animation (four frames each — motion as feedback, not
+decoration). Title bars drag with the mouse (press-move-release), clicks
+raise z-order, plain Tab cycles focus, and Alt+Tab opens a switcher overlay
+that commits when Alt releases. The taskbar learns three states per pinned
+app: closed (plain), open (accent), minimized (dimmed inverse). Found and
+fixed on the way: raise() moves a window in the z-order vector, so the
+switcher must capture the window's name before raising it, not after.
+E2E drives open/minimize/restore/move/Alt+Tab/close end to end.

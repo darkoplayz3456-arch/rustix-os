@@ -17,6 +17,7 @@ use crate::vga::{self, Color, ColorCode};
 use crate::{mouse, rtc};
 use alloc::format;
 use alloc::string::String;
+#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, HandleControl, KeyCode, KeyState, Keyboard, ScancodeSet1, layouts};
@@ -115,6 +116,8 @@ pub struct Window {
     pub y: usize,
     pub w: usize,
     pub h: usize,
+    /// Hidden to the taskbar (phrase 33); restored on re-launch.
+    pub minimized: bool,
 }
 
 /// What a taskbar button launches.
@@ -164,6 +167,11 @@ pub struct Desktop {
     menu_filter: String,
     prev_left: bool,
     ctrl_down: bool,
+    alt_down: bool,
+    /// Active title-bar drag: (window index, grab offset x, y).
+    drag: Option<(usize, usize, usize)>,
+    /// Alt+Tab switcher selection (index into visible windows).
+    switcher: Option<usize>,
     last_mouse: (i16, i16, bool),
     toast: Option<(String, u64)>,
     last_blink: u64,
@@ -186,6 +194,9 @@ impl Desktop {
             menu_filter: String::new(),
             prev_left: false,
             ctrl_down: false,
+            alt_down: false,
+            drag: None,
+            switcher: None,
             last_mouse: (0, 0, false),
             toast: None,
             last_blink: 0,
@@ -219,6 +230,14 @@ impl Desktop {
                 }
                 (KeyCode::LControl, KeyState::Up) | (KeyCode::RControl, KeyState::Up) => {
                     self.ctrl_down = false
+                }
+                (KeyCode::LAlt, KeyState::Down) => {
+                    self.alt_down = true
+                }
+                (KeyCode::LAlt, KeyState::Up) => {
+                    self.alt_down = false;
+                    // releasing Alt commits the pending Alt+Tab choice
+                    self.commit_switcher();
                 }
                 _ => {}
             }
@@ -255,7 +274,41 @@ impl Desktop {
             if let Some(idx) = self.focused {
                 self.close_window(idx);
             }
+            return;
         }
+        // Ctrl+Left/Right/Up move the focused window; Ctrl+Down minimizes
+        // (the Windows Win+Down habit, keyboard-only edition)
+        if ctrl && self.focused.is_some() && !self.menu_open {
+            let idx = self.focused.unwrap();
+            match code {
+                KeyCode::ArrowLeft => self.move_window(idx, -2, 0),
+                KeyCode::ArrowRight => self.move_window(idx, 2, 0),
+                KeyCode::ArrowUp => self.move_window(idx, 0, -1),
+                KeyCode::ArrowDown => self.minimize_window(idx),
+                _ => {}
+            }
+        }
+    }
+
+    /// Clamps a window position into the desktop (pure; tests cover it).
+    pub fn clamp_pos(x: isize, y: isize, w: usize, h: usize) -> (usize, usize) {
+        let max_x = (SCREEN_W - w) as isize;
+        let max_y = (BAR_Y - 1 - h) as isize;
+        let x = x.clamp(0, max_x.max(0)) as usize;
+        let y = y.clamp(0, max_y.max(0)) as usize;
+        (x, y)
+    }
+
+    fn move_window(&mut self, idx: usize, dx: isize, dy: isize) {
+        if idx >= self.windows.len() {
+            return;
+        }
+        let w = self.windows[idx];
+        let (nx, ny) = Self::clamp_pos(w.x as isize + dx, w.y as isize + dy, w.w, w.h);
+        let win = &mut self.windows[idx];
+        win.x = nx;
+        win.y = ny;
+        serial_println!("desktop: moved {} window to ({},{})", win.kind.name(), nx, ny);
     }
 
     fn key_char(&mut self, ch: char) {
@@ -270,6 +323,14 @@ impl Desktop {
             } else if let Some(idx) = self.focused {
                 // Esc closes the focused window — one obvious way out
                 self.close_window(idx);
+            }
+            return;
+        }
+        if ch == '\t' {
+            if self.alt_down {
+                self.cycle_switcher();
+            } else if !self.menu_open {
+                self.cycle_focus();
             }
             return;
         }
@@ -376,7 +437,13 @@ impl Desktop {
         self.menu_open = false;
         if let Some(idx) = self.windows.iter().position(|w| w.kind == kind) {
             self.raise(idx);
-            serial_println!("desktop: focused open {} window", kind.name());
+            let top = self.windows.len() - 1;
+            if self.windows[top].minimized {
+                self.windows[top].minimized = false;
+                serial_println!("desktop: restored {} window", kind.name());
+            } else {
+                serial_println!("desktop: focused open {} window", kind.name());
+            }
             return;
         }
         let (w, h) = kind.size();
@@ -384,12 +451,25 @@ impl Desktop {
         // cascade new windows so two windows are both visible
         let x = 2 + (count % 4) * 3;
         let y = 1 + (count % 4);
-        let x = x.min(SCREEN_W - 1 - w);
-        let y = y.min(BAR_Y - 1 - h);
-        self.windows.push(Window { kind, x, y, w, h });
+        let (x, y) = Self::clamp_pos(x as isize, y as isize, w, h);
+        self.windows.push(Window { kind, x, y, w, h, minimized: false });
         self.focused = Some(self.windows.len() - 1);
         serial_println!("desktop: opened {} window", kind.name());
+        let idx = self.windows.len() - 1;
+        self.animate_open(idx);
         self.show_toast(&format!("{} opened", kind.name()));
+    }
+
+    /// The window grows out of its title strip over four frames.
+    fn animate_open(&mut self, idx: usize) {
+        let h = self.windows[idx].h;
+        for rows in [2usize, h / 3, 2 * h / 3, h].iter() {
+            let rows = *rows;
+            self.render_except(idx);
+            self.draw_window_clipped(idx, rows);
+            interrupts::sleep_ms(18);
+        }
+        self.render();
     }
 
     fn raise(&mut self, idx: usize) {
@@ -401,11 +481,105 @@ impl Desktop {
     }
 
     fn close_window(&mut self, idx: usize) {
-        if idx < self.windows.len() {
-            let kind = self.windows[idx].kind;
-            self.windows.remove(idx);
-            self.focused = self.windows.len().checked_sub(1);
-            serial_println!("desktop: closed {} window", kind.name());
+        if idx >= self.windows.len() {
+            return;
+        }
+        let kind = self.windows[idx].kind;
+        if !self.windows[idx].minimized {
+            // the window shrinks away before it dies (feedback on exit)
+            let h = self.windows[idx].h;
+            for rows in [h, h * 2 / 3, h / 3, 2].iter() {
+                let rows = *rows;
+                self.render_except(idx);
+                self.draw_window_clipped(idx, rows);
+                interrupts::sleep_ms(16);
+            }
+        }
+        self.windows.remove(idx);
+        self.focused = self.windows.len().checked_sub(1);
+        serial_println!("desktop: closed {} window", kind.name());
+        self.render();
+    }
+
+    fn minimize_window(&mut self, idx: usize) {
+        if idx >= self.windows.len() || self.windows[idx].minimized {
+            return;
+        }
+        let kind = self.windows[idx].kind;
+        let h = self.windows[idx].h;
+        for rows in [h, h * 2 / 3, h / 3, 2].iter() {
+            let rows = *rows;
+            self.render_except(idx);
+            self.draw_window_clipped(idx, rows);
+            interrupts::sleep_ms(16);
+        }
+        self.windows[idx].minimized = true;
+        if self.focused == Some(idx) {
+            self.focused = self.visible_windows().last().copied();
+        }
+        serial_println!("desktop: minimized {} window", kind.name());
+        self.render();
+    }
+
+    /// Indices of windows that are not minimized, in z-order.
+    fn visible_windows(&self) -> Vec<usize> {
+        self.windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.minimized)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Plain Tab: cycle focus across visible windows.
+    fn cycle_focus(&mut self) {
+        let visible = self.visible_windows();
+        if visible.len() < 2 {
+            return;
+        }
+        let cur = match self.focused {
+            Some(i) => visible.iter().position(|&v| v == i).unwrap_or(0),
+            None => 0,
+        };
+        let next = visible[(cur + 1) % visible.len()];
+        self.raise(next);
+    }
+
+    /// Alt+Tab: open or advance the switcher overlay.
+    fn cycle_switcher(&mut self) {
+        let visible = self.visible_windows();
+        if visible.is_empty() {
+            return;
+        }
+        let next = match self.switcher {
+            None => {
+                self.switcher = Some(0);
+                0
+            }
+            Some(i) => {
+                let n = (i + 1) % visible.len();
+                self.switcher = Some(n);
+                n
+            }
+        };
+        if let Some(&idx) = visible.get(next) {
+            serial_println!("desktop: switcher on {}", self.windows[idx].kind.name());
+        }
+        self.render();
+    }
+
+    /// Releasing Alt commits the switcher selection.
+    fn commit_switcher(&mut self) {
+        if let Some(sel) = self.switcher.take() {
+            let visible = self.visible_windows();
+            if let Some(&idx) = visible.get(sel) {
+                // capture the name first: raise() moves the window to the
+                // top of the z-order, which invalidates the index
+                let name = self.windows[idx].kind.name();
+                self.raise(idx);
+                serial_println!("desktop: switched to {} window", name);
+                self.render();
+            }
         }
     }
 
@@ -413,26 +587,30 @@ impl Desktop {
     // mouse
     // ------------------------------------------------------------------
 
-    /// Polls the PS/2 mouse; renders when anything changed. Click handling:
-    /// taskbar buttons, menu items, window raise/close. Dragging comes with
-    /// phrase 33.
+    /// Polls the PS/2 mouse: press starts actions/drags, holding moves the
+    /// dragged window, release ends the drag. Renders when anything changed.
     pub fn poll_mouse(&mut self) {
         let m = mouse::state();
         let now = (m.x, m.y, m.left);
         let changed = now != self.last_mouse;
         self.last_mouse = now;
-        let click = m.left && !self.prev_left;
+        let press = m.left && !self.prev_left;
+        let release = !m.left && self.prev_left;
         self.prev_left = m.left;
-        if click {
-            self.click(m.x as usize, m.y as usize);
+        if press {
+            self.press(m.x as usize, m.y as usize);
+        } else if m.left {
+            self.drag_step(m.x as usize, m.y as usize);
+        }
+        if release {
+            self.drag = None;
         }
         if changed {
             self.render();
         }
     }
 
-    fn click(&mut self, cx: usize, cy: usize) {
-        serial_println!("desktop: click at ({}, {})", cx, cy);
+    fn press(&mut self, cx: usize, cy: usize) {
         // 1. taskbar buttons
         if cy == BAR_Y {
             for (kind, _, col, w) in taskbar_buttons() {
@@ -466,18 +644,44 @@ impl Desktop {
             self.close_menu();
             return;
         }
-        // 3. windows: topmost first; title-strip click raises, [X] closes
+        // 3. windows: topmost first; [X] closes, [–] minimizes, title drags
         for idx in (0..self.windows.len()).rev() {
             let win = self.windows[idx];
             if cx >= win.x && cx < win.x + win.w && cy >= win.y && cy < win.y + win.h {
-                if cy == win.y && cx >= win.x + win.w.saturating_sub(4) && cx < win.x + win.w - 2 {
-                    self.close_window(idx);
-                } else {
-                    if self.focused != Some(idx) {
-                        self.raise(idx);
+                if self.focused != Some(idx) {
+                    self.raise(idx);
+                }
+                if cy == win.y {
+                    let close_col = win.x + win.w.saturating_sub(4);
+                    let min_col = win.x + win.w.saturating_sub(8);
+                    if cx >= close_col && cx < close_col + 2 {
+                        self.close_window(idx);
+                    } else if cx >= min_col && cx < min_col + 2 {
+                        self.minimize_window(idx);
+                    } else {
+                        // grab the title bar: start a drag
+                        self.drag = Some((idx, cx - win.x, cy - win.y));
                     }
                 }
                 return;
+            }
+        }
+    }
+
+    /// One mouse-move step while a title-bar drag is active.
+    fn drag_step(&mut self, cx: usize, cy: usize) {
+        if let Some((idx, gx, gy)) = self.drag {
+            if idx < self.windows.len() {
+                let w = self.windows[idx];
+                let (nx, ny) = Self::clamp_pos(
+                    cx as isize - gx as isize,
+                    cy as isize - gy as isize,
+                    w.w,
+                    w.h,
+                );
+                let win = &mut self.windows[idx];
+                win.x = nx;
+                win.y = ny;
             }
         }
     }
@@ -518,6 +722,19 @@ impl Desktop {
     /// Full repaint: wallpaper, windows, menu, toast, taskbar, cursor.
     /// Cheap by kernel standards (2000 cells) and immune to artifacts.
     pub fn render(&mut self) {
+        self.render_layers(None);
+    }
+
+    /// Renders everything except window `skip` (used by the animations so
+    /// the animating window can be drawn clipped on top of the rest).
+    fn render_except(&mut self, skip: usize) {
+        self.render_layers(Some(skip));
+        self.paint_taskbar_and_cursor();
+    }
+
+    /// Wallpaper + windows + menu + toast (no taskbar/cursor: the
+    /// animations repaint those once at the end).
+    fn render_layers(&mut self, skip: Option<usize>) {
         let t = self.theme;
         // 1. wallpaper: a 4x4 dotted checker — calm texture, not noise
         vga::fill(t.wall_bg);
@@ -532,13 +749,20 @@ impl Desktop {
         // 2. windows, bottom to top
         let count = self.windows.len();
         for idx in 0..count {
-            self.draw_window(idx);
+            if skip != Some(idx) {
+                self.draw_window(idx);
+            }
         }
 
         // 3. start menu overlay
         if self.menu_open {
             let (x, y, w, h) = self.menu_rect();
             self.draw_menu_at(x, y, w, h);
+        }
+
+        // 3b. Alt+Tab switcher overlay
+        if self.switcher.is_some() {
+            self.draw_switcher();
         }
 
         // 4. toast (transient notification strip, bottom-right)
@@ -551,10 +775,15 @@ impl Desktop {
             }
         }
 
-        // 5. taskbar
-        self.draw_taskbar();
+        self.paint_taskbar_and_cursor();
+    }
 
-        // 6. cursor: a blinking block — the desk is alive even at rest
+    /// Taskbar + cursor: the last layer of every paint.
+    fn paint_taskbar_and_cursor(&mut self) {
+        let t = self.theme;
+        self.draw_taskbar();
+        let ticks = interrupts::ticks();
+        // cursor: a blinking block — the desk is alive even at rest
         let m = mouse::state();
         if (ticks / BLINK_HALF_PERIOD) % 2 == 0 {
             vga::write_cell_code(
@@ -566,19 +795,51 @@ impl Desktop {
         }
     }
 
+    /// Alt+Tab overlay: centered panel listing visible windows.
+    fn draw_switcher(&mut self) {
+        let t = self.theme;
+        let visible = self.visible_windows();
+        if visible.is_empty() {
+            return;
+        }
+        let w = 34;
+        let h = visible.len() + 3;
+        let x = (SCREEN_W - w) / 2;
+        let y = (BAR_Y - h) / 2;
+        vga::draw_panel(x, y, w, h, " Switch windows ", t.accent_fg, t.menu_bg);
+        let sel = self.switcher.unwrap_or(0);
+        for (row, &idx) in visible.iter().enumerate() {
+            let kind = self.windows[idx].kind;
+            let selected = row == sel;
+            let (fg, bg) = if selected {
+                (t.accent_fg, t.accent)
+            } else {
+                (t.win_fg, t.menu_bg)
+            };
+            let text = format!(" {} {:<10}{}", kind.icon(), kind.name(), "Alt+Tab to switch");
+            for (i, b) in text.bytes().enumerate() {
+                vga::write_cell_code(x + 1 + i, y + 2 + row, b, ColorCode::new(fg, bg));
+            }
+        }
+    }
+
     fn draw_taskbar(&mut self) {
         let t = self.theme;
         vga::fill_row(BAR_Y, t.bar_bg);
         for (kind, label, col, _w) in taskbar_buttons() {
-            let active = match kind {
-                TaskKind::App(k) => self.windows.iter().any(|win| win.kind == k),
-                TaskKind::Start => self.menu_open,
-                TaskKind::Search => false,
+            let state = match kind {
+                TaskKind::App(k) => match self.windows.iter().find(|win| win.kind == k) {
+                    Some(win) if !win.minimized => 1,      // open: accent
+                    Some(_) => 2,                          // minimized: dim
+                    None => 0,                             // closed: plain
+                },
+                TaskKind::Start => usize::from(self.menu_open),
+                TaskKind::Search => 0,
             };
-            let (fg, bg) = if active {
-                (t.accent_fg, t.accent)
-            } else {
-                (t.bar_fg, t.bar_bg)
+            let (fg, bg) = match state {
+                1 => (t.accent_fg, t.accent),
+                2 => (t.bar_bg, t.bar_fg),
+                _ => (t.bar_fg, t.bar_bg),
             };
             for (i, b) in label.bytes().enumerate() {
                 vga::write_cell_code(col + i, BAR_Y, b, ColorCode::new(fg, bg));
@@ -594,12 +855,19 @@ impl Desktop {
     }
 
     fn draw_window(&mut self, idx: usize) {
+        self.draw_window_clipped(idx, self.windows[idx].h);
+    }
+
+    /// Draws a window clipped to its top `clip_rows` rows — the primitive
+    /// behind the open/close/minimize animations (phrase 33).
+    fn draw_window_clipped(&mut self, idx: usize, clip_rows: usize) {
         let t = self.theme;
         let win = self.windows[idx];
+        let rows = clip_rows.min(win.h);
         let focused = self.focused == Some(idx);
         // body panel first, then the title strip painted INSIDE the top
         // border segment (so the border corners stay intact)
-        vga::draw_panel(win.x, win.y, win.w, win.h, "", t.win_fg, t.win_bg);
+        vga::draw_panel(win.x, win.y, win.w, rows, "", t.win_fg, t.win_bg);
         let (fg, bg) = if focused {
             (t.accent_fg, t.accent)
         } else {
@@ -610,7 +878,7 @@ impl Desktop {
         }
         let title = format!(" {} {} ", win.kind.icon(), win.kind.name());
         for (i, b) in title.bytes().enumerate() {
-            if i + 1 < win.w - 5 {
+            if i + 1 < win.w - 9 {
                 vga::write_cell_code(win.x + 1 + i, win.y, b, ColorCode::new(fg, bg));
             }
         }
@@ -619,10 +887,20 @@ impl Desktop {
         for (i, b) in close.bytes().enumerate() {
             vga::write_cell_code(close_col + i, win.y, b, ColorCode::new(fg, bg));
         }
+        // [–] minimize button next to [X] (Windows title-bar habit)
+        let mini = "[-]";
+        let mini_col = win.x + win.w - mini.len() - 5;
+        for (i, b) in mini.bytes().enumerate() {
+            vga::write_cell_code(mini_col + i, win.y, b, ColorCode::new(fg, bg));
+        }
+        // body content only when the clip reveals it (animations)
+        if rows < 4 {
+            return;
+        }
         let cx = win.x + 2;
         let cy = win.y + 2;
         match win.kind {
-            AppKind::About => self.draw_about(cx, cy, win.w, win.h),
+            AppKind::About => self.draw_about(cx, cy, win.w, rows),
             _ => {
                 vga::write_text_at(
                     cx,
