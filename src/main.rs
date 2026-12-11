@@ -75,6 +75,18 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
         serial_println!("--- init done ---");
     }
 
+    // Phrase 34: the desktop's apps need somewhere to live. The Files app
+    // browses this tree; the Notes app edits /notes.txt.
+    let empty: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+    let _ = rustix::fs::mkdir(&empty, "/home");
+    let _ = rustix::fs::mkdir(&empty, "/home/user");
+    let _ = rustix::fs::write_file(
+        &empty,
+        "/notes.txt",
+        "Welcome to Rustix Notes!\nType here and press F2 to save.\n",
+        false,
+    );
+
     #[cfg(test)]
     test_main();
 

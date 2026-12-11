@@ -84,3 +84,17 @@ app: closed (plain), open (accent), minimized (dimmed inverse). Found and
 fixed on the way: raise() moves a window in the z-order vector, so the
 switcher must capture the window's name before raising it, not after.
 E2E drives open/minimize/restore/move/Alt+Tab/close end to end.
+
+## Phrase 34 — "Apps are the rooms of the home screen."
+
+The windows become real apps. Files browses the in-memory filesystem
+(directory listing, mouse row selection, Enter descends / opens a read-only
+viewer, Backspace goes up). Monitor is the task manager: uptime, wall clock,
+heap usage, the process table, PCI device count — rendered live on every
+repaint. Notes loads /notes.txt, takes typing with a blinking caret, and F2
+persists it back (the same file the shell can cat). Calc is a classic
+immediate-execution calculator whose keyboard and mouse paths share one
+press() function; division by zero shows an honest error. Boot seeds the
+filesystem with /home, /home/user and a welcome /notes.txt so the desktop
+has a home to show. On-metal tests cover calc chains (7+3=10, 10*2=20,
+division by zero), Files navigation round-trips, and Notes type-and-save.

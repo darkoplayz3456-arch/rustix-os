@@ -14,10 +14,9 @@ use crate::interrupts;
 use crate::serial_println;
 use crate::theme;
 use crate::vga::{self, Color, ColorCode};
-use crate::{mouse, rtc};
+use crate::{fs, mouse, rtc};
 use alloc::format;
 use alloc::string::String;
-#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 use pc_keyboard::{DecodedKey, HandleControl, KeyCode, KeyState, Keyboard, ScancodeSet1, layouts};
@@ -152,6 +151,104 @@ pub fn taskbar_buttons() -> Vec<(TaskKind, &'static str, usize, usize)> {
         .collect()
 }
 
+/// Files app state: where the user is and what is selected.
+pub struct FilesState {
+    pub cwd: Vec<String>,
+    pub sel: usize,
+    /// Viewing a file: (path display, content lines).
+    pub view: Option<(String, Vec<String>)>,
+}
+
+/// Notes app state: the text buffer (loaded from /notes.txt once).
+pub struct NotesState {
+    pub buffer: Vec<String>,
+    pub loaded: bool,
+    pub saved: bool,
+}
+
+/// Calc app state: classic immediate-execution calculator.
+pub struct CalcState {
+    pub acc: i64,
+    pub cur: String,
+    pub op: Option<char>,
+    pub fresh: bool,
+    pub err: bool,
+}
+
+impl CalcState {
+    pub fn new() -> Self {
+        CalcState { acc: 0, cur: String::from("0"), op: None, fresh: true, err: false }
+    }
+
+    /// One button press (shared by keyboard and mouse paths; tested).
+    pub fn press(&mut self, key: char) {
+        match key {
+            '0'..='9' => {
+                if self.err {
+                    return;
+                }
+                if self.fresh {
+                    self.cur.clear();
+                    self.fresh = false;
+                }
+                if self.cur.len() < 12 && !(self.cur == "0" && key == '0') {
+                    self.cur.push(key);
+                } else if self.cur == "0" {
+                    self.cur = String::new();
+                    self.cur.push(key);
+                }
+            }
+            '+' | '-' | '*' | '/' => {
+                if self.err {
+                    return;
+                }
+                if self.op.is_some() && !self.fresh {
+                    // there is a pending left operand: fold it in
+                    self.compute();
+                } else {
+                    // first operand of the chain
+                    self.acc = self.cur.parse().unwrap_or(0);
+                }
+                self.op = Some(key);
+                self.fresh = true;
+                self.err = false;
+            }
+            '=' | '\n' => {
+                if self.op.is_some() && !self.fresh {
+                    self.compute();
+                    self.op = None;
+                    self.fresh = true;
+                }
+            }
+            'C' | 'c' => {
+                *self = CalcState::new();
+            }
+            _ => {}
+        }
+    }
+
+    /// Folds the current entry into the accumulator: acc = acc <op> cur.
+    fn compute(&mut self) {
+        let b: i64 = self.cur.parse().unwrap_or(0);
+        self.acc = match self.op {
+            Some('+') => self.acc.wrapping_add(b),
+            Some('-') => self.acc.wrapping_sub(b),
+            Some('*') => self.acc.wrapping_mul(b),
+            Some('/') => {
+                if b == 0 {
+                    self.err = true;
+                    self.cur = String::from("cannot / 0");
+                    return;
+                }
+                self.acc.wrapping_div(b)
+            }
+            _ => b,
+        };
+        self.cur = format!("{}", self.acc);
+        self.fresh = true;
+    }
+}
+
 /// The desktop: owns the keyboard decode state, window list, Start menu,
 /// toast queue, and theme. One instance lives in the kernel main loop.
 pub struct Desktop {
@@ -172,6 +269,10 @@ pub struct Desktop {
     drag: Option<(usize, usize, usize)>,
     /// Alt+Tab switcher selection (index into visible windows).
     switcher: Option<usize>,
+    /// Per-app state (phrase 34): real content for real windows.
+    pub files: FilesState,
+    pub notes: NotesState,
+    pub calc: CalcState,
     last_mouse: (i16, i16, bool),
     toast: Option<(String, u64)>,
     last_blink: u64,
@@ -197,6 +298,9 @@ impl Desktop {
             alt_down: false,
             drag: None,
             switcher: None,
+            files: FilesState { cwd: Vec::new(), sel: 0, view: None },
+            notes: NotesState { buffer: Vec::new(), loaded: false, saved: false },
+            calc: CalcState::new(),
             last_mouse: (0, 0, false),
             toast: None,
             last_blink: 0,
@@ -287,6 +391,16 @@ impl Desktop {
                 KeyCode::ArrowDown => self.minimize_window(idx),
                 _ => {}
             }
+            return;
+        }
+        // app keyboard paths: the focused window gets the arrows / F-keys
+        if let Some(idx) = self.focused {
+            let kind = self.windows[idx].kind;
+            if kind == AppKind::Files {
+                self.files_key_raw(code);
+            } else if kind == AppKind::Notes && code == KeyCode::F2 {
+                self.notes_save();
+            }
         }
     }
 
@@ -333,6 +447,30 @@ impl Desktop {
                 self.cycle_focus();
             }
             return;
+        }
+        // app keyboard paths: the focused window gets the typing
+        if !self.menu_open {
+            if let Some(idx) = self.focused {
+                let kind = self.windows[idx].kind;
+                match kind {
+                    AppKind::Files => self.files_key_char(ch),
+                    AppKind::Notes => self.notes_key_char(ch),
+                    AppKind::Calc => {
+                        let key = match ch {
+                            '\n' => '=',
+                            '\u{8}' => 'C',
+                            c => c,
+                        };
+                        self.calc.press(key);
+                        if key == '=' {
+                            serial_println!("calc: = {}", self.calc.cur);
+                        }
+                    }
+                    _ => {}
+                }
+                self.render();
+                return;
+            }
         }
         if self.menu_open {
             match ch {
@@ -454,6 +592,12 @@ impl Desktop {
         let (x, y) = Self::clamp_pos(x as isize, y as isize, w, h);
         self.windows.push(Window { kind, x, y, w, h, minimized: false });
         self.focused = Some(self.windows.len() - 1);
+        if kind == AppKind::Notes && !self.notes.loaded {
+            self.notes.loaded = true;
+            if let Ok(text) = fs::read_file(&Vec::new(), "/notes.txt") {
+                self.notes.buffer = text.lines().map(String::from).collect();
+            }
+        }
         serial_println!("desktop: opened {} window", kind.name());
         let idx = self.windows.len() - 1;
         self.animate_open(idx);
@@ -661,6 +805,25 @@ impl Desktop {
                     } else {
                         // grab the title bar: start a drag
                         self.drag = Some((idx, cx - win.x, cy - win.y));
+                    }
+                } else if cy > win.y {
+                    // content clicks: Files selects rows, Calc presses buttons
+                    match win.kind {
+                        AppKind::Files => {
+                            let row = cy - win.y - 2;
+                            if row < self.files_entries().len() && row < win.h - 5 {
+                                self.files.sel = row;
+                            }
+                        }
+                        AppKind::Calc => {
+                            if let Some(key) = self.calc_button_at(cx, cy, win.x, win.y) {
+                                self.calc.press(key);
+                                if key == '=' {
+                                    serial_println!("calc: = {}", self.calc.cur);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 return;
@@ -901,21 +1064,14 @@ impl Desktop {
         let cy = win.y + 2;
         match win.kind {
             AppKind::About => self.draw_about(cx, cy, win.w, rows),
+            AppKind::Files => self.draw_files(cx, cy, win.w, rows),
+            AppKind::Monitor => self.draw_monitor(cx, cy, win.w, rows),
+            AppKind::Notes => self.draw_notes(cx, cy, win.w, rows),
+            AppKind::Calc => self.draw_calc(cx, cy, win.w, rows),
             _ => {
-                vga::write_text_at(
-                    cx,
-                    cy,
-                    &format!("The {} app lands in phrase 34.", win.kind.name()),
-                    t.win_fg,
-                    t.win_bg,
-                );
-                vga::write_text_at(
-                    cx,
-                    cy + 1,
-                    "Esc closes this window.",
-                    Color::DarkGray,
-                    t.win_bg,
-                );
+                let note = format!("The {} app lands in phrase 35.", win.kind.name());
+                vga::write_text_at(cx, cy, &note, t.win_fg, t.win_bg);
+                vga::write_text_at(cx, cy + 1, "Esc closes this window.", Color::DarkGray, t.win_bg);
             }
         }
     }
@@ -998,6 +1154,293 @@ impl Desktop {
     }
 
 
+}
+
+// ----------------------------------------------------------------------
+// apps (phrase 34): real content for the desktop's windows
+// ----------------------------------------------------------------------
+
+impl Desktop {
+    /// Files: directory listing + file viewer, keyboard and mouse.
+    fn draw_files(&mut self, cx: usize, cy: usize, w: usize, h: usize) {
+        let t = self.theme;
+        let path = if self.files.view.is_some() {
+            self.files.view.as_ref().unwrap().0.clone()
+        } else {
+            fs::display(&self.files.cwd)
+        };
+        let head = format!(" Path: {}", path);
+        vga::write_text_at(cx, cy - 1, &head, t.win_fg, t.win_bg);
+        if let Some((_, lines)) = &self.files.view {
+            // viewer mode: file contents, one row per line
+            for (i, line) in lines.iter().enumerate() {
+                if i + 1 >= h - 2 {
+                    break;
+                }
+                vga::write_text_at(cx, cy + i, line, t.win_fg, t.win_bg);
+            }
+            vga::write_text_at(
+                cx,
+                cy + h - 3,
+                "backspace: back to the folder",
+                Color::DarkGray,
+                t.win_bg,
+            );
+            return;
+        }
+        let entries = fs::ls(&self.files.cwd, ".").unwrap_or_default();
+        let rows = h - 4;
+        for (i, (name, is_dir)) in entries.iter().enumerate().take(rows) {
+            let selected = i == self.files.sel;
+            let (fg, bg) = if selected {
+                (t.accent_fg, t.accent)
+            } else if *is_dir {
+                (Color::Cyan, t.win_bg)
+            } else {
+                (t.win_fg, t.win_bg)
+            };
+            let label = if *is_dir {
+                format!("{}/", name)
+            } else {
+                name.clone()
+            };
+            for (j, b) in label.bytes().enumerate() {
+                vga::write_cell_code(cx + j, cy + i, b, ColorCode::new(fg, bg));
+            }
+            if selected {
+                for j in label.len()..w - 4 {
+                    vga::write_cell_code(cx + j, cy + i, b' ', ColorCode::new(fg, bg));
+                }
+            }
+        }
+        vga::write_text_at(
+            cx,
+            cy + h - 3,
+            "enter: open | backspace: up | click selects",
+            Color::DarkGray,
+            t.win_bg,
+        );
+    }
+
+    fn files_entries(&self) -> Vec<(String, bool)> {
+        fs::ls(&self.files.cwd, ".").unwrap_or_default()
+    }
+
+    /// Enter on the selected Files row: directories descend, files open a
+    /// read-only viewer.
+    fn files_enter(&mut self) {
+        let entries = self.files_entries();
+        let sel = self.files.sel;
+        let Some((name, is_dir)) = entries.get(sel).cloned() else {
+            return;
+        };
+        if is_dir {
+            self.files.cwd.push(name);
+            self.files.sel = 0;
+            serial_println!("files: cd {}", fs::display(&self.files.cwd));
+        } else {
+            let mut path = fs::display(&self.files.cwd);
+            path.push_str(&name);
+            match fs::read_file(&self.files.cwd, &name) {
+                Ok(text) => {
+                    let lines: Vec<String> = text.lines().map(String::from).collect();
+                    serial_println!("files: view {}", path);
+                    self.files.view = Some((path, lines));
+                }
+                Err(_) => {
+                    serial_println!("files: view {}", path);
+                    self.files.view =
+                        Some((path, vec![String::from("(empty file)")]));
+                }
+            }
+        }
+    }
+
+    fn files_key_raw(&mut self, code: KeyCode) {
+        let count = self.files_entries().len();
+        match code {
+            KeyCode::ArrowUp => self.files.sel = self.files.sel.saturating_sub(1),
+            KeyCode::ArrowDown => {
+                if count > 0 && self.files.sel + 1 < count {
+                    self.files.sel += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn files_key_char(&mut self, ch: char) {
+        match ch {
+            '\n' => self.files_enter(),
+            '\u{8}' => {
+                if self.files.view.is_some() {
+                    self.files.view = None;
+                } else if !self.files.cwd.is_empty() {
+                    self.files.cwd.pop();
+                    self.files.sel = 0;
+                    serial_println!("files: cd {}", fs::display(&self.files.cwd));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Monitor: the task-manager view — time, heap, processes, PCI.
+    fn draw_monitor(&mut self, cx: usize, cy: usize, w: usize, h: usize) {
+        let t = self.theme;
+        let ticks = interrupts::ticks();
+        let dt = rtc::datetime();
+        let secs = ticks as f64 / interrupts::TICKS_PER_SECOND;
+        let line1 = format!("up {}s | {:02}:{:02}:{:02} UTC", secs as u64, dt.hour, dt.minute, dt.second);
+        vga::write_text_at(cx, cy, &line1, t.win_fg, t.win_bg);
+        let (total, free) = crate::heap::stats();
+        let line2 = format!(
+            "heap {}/{} KiB used",
+            (total - free) / 1024,
+            total / 1024
+        );
+        vga::write_text_at(cx, cy + 1, &line2, t.win_fg, t.win_bg);
+        vga::write_text_at(cx, cy + 3, "PID  NAME             TICKS", Color::DarkGray, t.win_bg);
+        for (i, (pid, name, state, pticks)) in crate::proc::ps().iter().enumerate() {
+            if i + 1 >= h - 5 {
+                break;
+            }
+            let row = format!("{:<4} {:<16} {}", pid, name, pticks);
+            let fg = if *state == crate::proc::State::Running {
+                Color::LightCyan
+            } else {
+                t.win_fg
+            };
+            vga::write_text_at(cx, cy + 4 + i, &row[..row.len().min(w - 4)], fg, t.win_bg);
+        }
+        let pci = format!("{} PCI devices on bus 0", crate::pci::scan().len());
+        vga::write_text_at(cx, cy + h - 2, &pci, Color::DarkGray, t.win_bg);
+    }
+
+    /// Notes: type text, F2 saves to /notes.txt.
+    fn draw_notes(&mut self, cx: usize, cy: usize, w: usize, h: usize) {
+        let t = self.theme;
+        let status = if self.notes.saved { "saved" } else { "unsaved" };
+        let head = format!(" F2 saves | /notes.txt | {}", status);
+        vga::write_text_at(cx, cy - 1, &head, Color::DarkGray, t.win_bg);
+        let rows = h - 2;
+        for (i, line) in self.notes.buffer.iter().enumerate().take(rows) {
+            let text = &line[..line.len().min(w - 4)];
+            vga::write_text_at(cx, cy + i, text, t.win_fg, t.win_bg);
+        }
+        // blinking caret at the end of the last line
+        if self.notes.buffer.len() < rows {
+            let last = self.notes.buffer.last().map(String::len).unwrap_or(0);
+            if (interrupts::ticks() / BLINK_HALF_PERIOD) % 2 == 0 && last + 1 < w - 4 {
+                vga::write_cell_code(
+                    cx + last,
+                    cy + self.notes.buffer.len(),
+                    0xdb,
+                    ColorCode::new(t.accent_fg, t.win_bg),
+                );
+            }
+        }
+    }
+
+    fn notes_key_char(&mut self, ch: char) {
+        const MAX_LINES: usize = 40;
+        match ch {
+            '\n' => {
+                if self.notes.buffer.len() < MAX_LINES {
+                    self.notes.buffer.push(String::new());
+                }
+            }
+            '\u{8}' => {
+                let empty = self.notes.buffer.is_empty();
+                if empty {
+                    return;
+                }
+                let last = self.notes.buffer.len() - 1;
+                if self.notes.buffer[last].pop().is_none() && self.notes.buffer.len() > 1 {
+                    self.notes.buffer.remove(last);
+                }
+            }
+            c if c.is_ascii_graphic() || c == ' ' => {
+                let last = self.notes.buffer.len() - 1;
+                if self.notes.buffer[last].len() < 72 {
+                    self.notes.buffer[last].push(c);
+                }
+            }
+            _ => {}
+        }
+        self.notes.saved = false;
+    }
+
+    fn notes_save(&mut self) {
+        if self.notes.buffer.is_empty() {
+            self.notes.buffer.push(String::new());
+        }
+        let text = self.notes.buffer.join("\n");
+        match fs::write_file(&Vec::new(), "/notes.txt", &text, false) {
+            Ok(()) => {
+                self.notes.saved = true;
+                serial_println!("notes: saved {} lines to /notes.txt", self.notes.buffer.len());
+                self.show_toast("Notes saved to /notes.txt");
+            }
+            Err(e) => self.show_toast(&format!("notes: {}", e)),
+        }
+    }
+
+    /// Calc: button grid, mouse and keyboard share the same press() path.
+    fn draw_calc(&mut self, cx: usize, cy: usize, w: usize, _h: usize) {
+        let t = self.theme;
+        // display: two rows (acc + op, current entry right-aligned)
+        let mut op = String::new();
+        if let Some(o) = self.calc.op {
+            op.push(o);
+        }
+        let disp = format!("{:>16}", &self.calc.cur[..self.calc.cur.len().min(16)]);
+        vga::write_text_at(cx, cy - 1, &op, t.win_fg, t.win_bg);
+        vga::write_text_at(cx + 2, cy, &disp[..disp.len().min(w - 4)], t.win_fg, t.win_bg);
+        if self.calc.err {
+            vga::write_text_at(cx + 2, cy + 1, "error - press C", Color::LightRed, t.win_bg);
+        }
+        const ROWS: [[char; 4]; 4] = [
+            ['7', '8', '9', '/'],
+            ['4', '5', '6', '*'],
+            ['1', '2', '3', '-'],
+            ['0', 'C', '=', '+'],
+        ];
+        for (r, row) in ROWS.iter().enumerate() {
+            for (c, key) in row.iter().enumerate() {
+                let bx = cx + c * 5;
+                let by = cy + 2 + r * 2;
+                let label = format!(" {}  ", key);
+                for (i, b) in label.bytes().enumerate() {
+                    vga::write_cell_code(bx + i, by, b, ColorCode::new(t.accent_fg, t.accent));
+                }
+            }
+        }
+    }
+
+    /// Maps a click position onto a calc button (None = miss).
+    fn calc_button_at(&self, cx: usize, cy: usize, win_x: usize, win_y: usize) -> Option<char> {
+        const ROWS: [[char; 4]; 4] = [
+            ['7', '8', '9', '/'],
+            ['4', '5', '6', '*'],
+            ['1', '2', '3', '-'],
+            ['0', 'C', '=', '+'],
+        ];
+        if cx < win_x + 2 || cy < win_y + 4 {
+            return None;
+        }
+        let c = (cx - win_x - 2) / 5;
+        let r = (cy - win_y - 4) / 2;
+        if r < 4 && c < 4 && (cy - win_y - 4) % 2 == 0 && (cx - win_x - 2) % 5 < 3 {
+            Some(ROWS[r][c])
+        } else {
+            None
+        }
+    }
+
+    fn calc_show(&self) -> &str {
+        &self.calc.cur
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -1127,6 +1570,76 @@ fn test_start_menu_filter() {
         d.filtered_apps().contains(&AppKind::Notes),
         "descriptions match too (Notes: 'a scratchpad that persists')"
     );
+}
+
+#[test_case]
+fn test_calc_press_sequences() {
+    let mut c = CalcState::new();
+    for k in "7+3=".chars() {
+        c.press(k);
+    }
+    assert_eq!(c.cur, "10", "7+3 must be 10");
+    // the display still shows 10: chain with *2= to get 20
+    for k in "*2=".chars() {
+        c.press(k);
+    }
+    assert_eq!(c.cur, "20", "10*2 must be 20");
+    c.press('C');
+    for k in "5/0=".chars() {
+        c.press(k);
+    }
+    assert!(c.err, "division by zero must set the error flag");
+}
+
+#[test_case]
+fn test_files_navigation() {
+    // self-contained subtree (the test kernel's fs starts empty)
+    let cwd: Vec<String> = Vec::new();
+    fs::mkdir(&cwd, "/navtest").ok();
+    fs::write_file(&cwd, "/navtest/leaf.txt", "hello", false).ok();
+    let mut d = Desktop::new();
+    d.files.cwd = Vec::new();
+    d.files.sel = 0;
+    let entries = d.files_entries();
+    let idx = entries.iter().position(|(n, dir)| n == "navtest" && *dir).unwrap();
+    d.files.sel = idx;
+    d.files_enter();
+    assert_eq!(d.files.cwd, vec![String::from("navtest")], "entering a dir must cd");
+    // open the file inside it: the viewer shows its contents
+    d.files.sel = 0;
+    d.files_enter();
+    assert!(d.files.view.is_some(), "opening a file must show the viewer");
+    assert_eq!(d.files.view.as_ref().unwrap().1, vec![String::from("hello")]);
+    d.files_key_char('\u{8}');
+    assert!(d.files.view.is_none(), "backspace leaves the viewer");
+    d.files_key_char('\u{8}');
+    assert!(d.files.cwd.is_empty(), "backspace goes back up");
+    fs::rm(&cwd, "/navtest/leaf.txt").ok();
+    fs::rm(&cwd, "/navtest").ok();
+}
+
+#[test_case]
+fn test_notes_type_and_save() {
+    let mut d = Desktop::new();
+    d.notes.buffer = vec![String::from("ab")];
+    d.notes_key_char('c');
+    assert_eq!(d.notes.buffer[0], "abc");
+    d.notes_key_char('\n');
+    d.notes_key_char('d');
+    assert_eq!(d.notes.buffer[1], "d");
+    d.notes_key_char('\u{8}');
+    assert_eq!(d.notes.buffer[1], "");
+    d.notes_save();
+    assert!(d.notes.saved);
+    assert_eq!(fs::read_file(&Vec::new(), "/notes.txt"), Ok(String::from("abc\n")));
+    // restore the default note file for other boots/tests
+    fs::write_file(
+        &Vec::new(),
+        "/notes.txt",
+        "Welcome to Rustix Notes!\nType here and press F2 to save.\n",
+        false,
+    )
+    .ok();
 }
 
 #[test_case]
