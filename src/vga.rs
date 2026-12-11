@@ -155,6 +155,45 @@ impl Writer {
     }
 }
 
+/// Writes one cell directly at (col, row): the primitive behind the
+/// desktop renderer (phrase 32).
+pub fn write_cell(col: usize, row: usize, byte: u8, fg: Color, bg: Color) {
+    if col < BUFFER_WIDTH && row < BUFFER_HEIGHT {
+        WRITER.lock().write_char_at(col, row, byte, ColorCode::new(fg, bg));
+    }
+}
+
+/// Writes one cell with a pre-packed color pair (avoids recomputing).
+pub fn write_cell_code(col: usize, row: usize, byte: u8, color: ColorCode) {
+    if col < BUFFER_WIDTH && row < BUFFER_HEIGHT {
+        WRITER.lock().write_char_at(col, row, byte, color);
+    }
+}
+
+/// Fills the whole screen with one background color, leaving the cursor
+/// parked at home: how the desktop clears before a full repaint.
+pub fn fill(background: Color) {
+    let mut writer = WRITER.lock();
+    writer.color_code = ColorCode::new(background, background);
+    for row in 0..BUFFER_HEIGHT {
+        writer.clear_row(row);
+    }
+    writer.column_position = 0;
+}
+
+/// Draws a horizontal strip of one color across row `row` (title bars,
+/// taskbar): a row-sized fill that does not touch any other row.
+pub fn fill_row(row: usize, background: Color) {
+    if row >= BUFFER_HEIGHT {
+        return;
+    }
+    let mut writer = WRITER.lock();
+    let saved = writer.color_code;
+    writer.color_code = ColorCode::new(background, background);
+    writer.clear_row(row);
+    writer.color_code = saved;
+}
+
 /// Draws a bordered panel with a title: the kernel's first UI widget.
 /// Pure ASCII (`+`, `-`, `|`), drawn straight into the text buffer.
 pub fn draw_panel(x: usize, y: usize, w: usize, h: usize, title: &str, fg: Color, bg: Color) {

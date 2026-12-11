@@ -54,3 +54,20 @@ cargo test               # every layer still verified, on the metal
 
 The point of the twenty phrases is the method, not the milestone: a kernel
 that grows one verified layer at a time never has an "impossible" step.
+
+## Phrase 32 — "The desktop is the home screen: one click to everything."
+
+The kernel boots into a home screen. An animated splash (staged progress,
+spinner, under two seconds) hands over to a text-mode desktop: wallpaper with
+a faint brand mark, a Windows 11-inspired centered taskbar (Start, Search,
+pinned Files/Monitor/Settings, live RTC clock), and a Start menu with a
+working search filter, slide-up animation, app descriptions, and an
+always-visible "Exit to shell" row. Windows open as panels with focused
+title strips and [X] close boxes. A transient welcome toast appears once and
+never nags. Themes arrive from /etc/theme.rsc; docs/UX-RESEARCH.md documents
+which Windows/Linux patterns were copied and which dark patterns were
+refused. Boot bug found on the way: Esc decodes to Unicode 0x1B with the
+Us104 layout, so Ctrl+Esc now lives in the Unicode path (the shell editor's
+dead Esc check got the same fix). E2E drives the whole flow over the QEMU
+monitor; on-metal tests cover the taskbar layout, single-instance launches,
+focus-on-close, menu filtering, and the shell exit.

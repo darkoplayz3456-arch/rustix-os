@@ -1,0 +1,865 @@
+//! Phrase 32: "The desktop is the home screen — one click to everything."
+//!
+//! The Rustix home screen: a text-mode desktop shell with an animated boot
+//! splash, a wallpaper, a Windows 11-inspired centered taskbar (Start,
+//! Search, pinned apps, clock), and a Start menu with a working search
+//! filter. Windows open in panels; the full window manager (animations,
+//! dragging, minimize) lands in phrase 33 and the apps in phrase 34.
+//!
+//! Every design decision traces to docs/UX-RESEARCH.md: good defaults,
+//! familiar metaphors, feedback on every action, and an always-visible
+//! exit hatch (the shell is never hidden from the user).
+
+use crate::interrupts;
+use crate::serial_println;
+use crate::theme;
+use crate::vga::{self, Color, ColorCode};
+use crate::{mouse, rtc};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use pc_keyboard::{DecodedKey, HandleControl, KeyCode, KeyState, Keyboard, ScancodeSet1, layouts};
+
+pub const SCREEN_W: usize = 80;
+pub const SCREEN_H: usize = 25;
+/// The taskbar is the last row of the screen (Windows 11 style, but it
+/// never hides: no auto-hide tricks here).
+pub const BAR_Y: usize = SCREEN_H - 1;
+
+/// Blink rhythm: cursor/selection blink flips twice per second (18.2 ticks/s).
+const BLINK_HALF_PERIOD: u64 = 9;
+
+/// An app that can be launched. The icon is a two-cell bracket glyph —
+/// honest ASCII, no pretending this is a pixel GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppKind {
+    Files,
+    Monitor,
+    Notes,
+    Calc,
+    Settings,
+    Store,
+    About,
+}
+
+impl AppKind {
+    /// All apps, in Start-menu order.
+    pub const ALL: [AppKind; 7] = [
+        AppKind::Files,
+        AppKind::Monitor,
+        AppKind::Notes,
+        AppKind::Calc,
+        AppKind::Settings,
+        AppKind::Store,
+        AppKind::About,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AppKind::Files => "Files",
+            AppKind::Monitor => "Monitor",
+            AppKind::Notes => "Notes",
+            AppKind::Calc => "Calc",
+            AppKind::Settings => "Settings",
+            AppKind::Store => "Store",
+            AppKind::About => "About",
+        }
+    }
+
+    /// Two-cell icon shown next to the name.
+    pub fn icon(self) -> &'static str {
+        match self {
+            AppKind::Files => "[F]",
+            AppKind::Monitor => "[M]",
+            AppKind::Notes => "[N]",
+            AppKind::Calc => "[=]",
+            AppKind::Settings => "[S]",
+            AppKind::Store => "[+]",
+            AppKind::About => "[?]",
+        }
+    }
+
+    /// One-line description in the Start menu (Windows: app subtitles).
+    pub fn desc(self) -> &'static str {
+        match self {
+            AppKind::Files => "browse the filesystem",
+            AppKind::Monitor => "procs, memory, pci",
+            AppKind::Notes => "notes that persist",
+            AppKind::Calc => "a small calculator",
+            AppKind::Settings => "themes and wallpaper",
+            AppKind::Store => "all installable apps",
+            AppKind::About => "what this OS is",
+        }
+    }
+
+    /// Default window geometry.
+    pub fn size(self) -> (usize, usize) {
+        match self {
+            AppKind::Files => (46, 14),
+            AppKind::Monitor => (42, 12),
+            AppKind::Notes => (38, 12),
+            AppKind::Calc => (22, 12),
+            AppKind::Settings => (36, 12),
+            AppKind::Store => (44, 12),
+            AppKind::About => (42, 12),
+        }
+    }
+}
+
+/// One open window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub kind: AppKind,
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// What a taskbar button launches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    Start,
+    Search,
+    App(AppKind),
+}
+
+/// A clickable taskbar button: hit-testing uses the same math as drawing
+/// (this function is pure, so tests can verify the layout).
+pub fn taskbar_buttons() -> Vec<(TaskKind, &'static str, usize, usize)> {
+    let items: [(TaskKind, &str); 5] = [
+        (TaskKind::Start, " Start "),
+        (TaskKind::Search, " Search "),
+        (TaskKind::App(AppKind::Files), " Files "),
+        (TaskKind::App(AppKind::Monitor), " Monitor "),
+        (TaskKind::App(AppKind::Settings), " Settings "),
+    ];
+    let cluster: usize = items.iter().map(|(_, l)| l.len()).sum();
+    // keep the cluster clear of the clock on the right (8 cells + margin)
+    let usable = SCREEN_W - 10;
+    let mut col = usable.saturating_sub(cluster) / 2;
+    items
+        .iter()
+        .map(|(kind, label)| {
+            let here = (*kind, *label, col, label.len());
+            col += label.len();
+            here
+        })
+        .collect()
+}
+
+/// The desktop: owns the keyboard decode state, window list, Start menu,
+/// toast queue, and theme. One instance lives in the kernel main loop.
+pub struct Desktop {
+    keyboard: Keyboard<layouts::Us104Key, ScancodeSet1>,
+    /// Set when the user asks for the shell (Start menu, or a hotkey);
+    /// the main loop reads and resets it.
+    pub exit_to_shell: bool,
+    theme: theme::Theme,
+    windows: Vec<Window>,
+    focused: Option<usize>,
+    menu_open: bool,
+    menu_sel: usize,
+    menu_filter: String,
+    prev_left: bool,
+    ctrl_down: bool,
+    last_mouse: (i16, i16, bool),
+    toast: Option<(String, u64)>,
+    last_blink: u64,
+}
+
+impl Desktop {
+    pub fn new() -> Self {
+        Desktop {
+            keyboard: Keyboard::new(
+                ScancodeSet1::new(),
+                layouts::Us104Key,
+                HandleControl::Ignore,
+            ),
+            exit_to_shell: false,
+            theme: theme::load(),
+            windows: Vec::new(),
+            focused: None,
+            menu_open: false,
+            menu_sel: 0,
+            menu_filter: String::new(),
+            prev_left: false,
+            ctrl_down: false,
+            last_mouse: (0, 0, false),
+            toast: None,
+            last_blink: 0,
+        }
+    }
+
+    /// Enters the desktop (after the splash): paints everything and greets
+    /// the user exactly once — the onboarding moment, never a nag.
+    pub fn enter(&mut self) {
+        serial_println!("desktop: home screen ready ({} theme)", self.theme.name);
+        self.show_toast("Welcome to Rustix - Ctrl+Esc opens Start");
+        self.render();
+    }
+
+    // ------------------------------------------------------------------
+    // input paths
+    // ------------------------------------------------------------------
+
+    /// Feeds one scancode into the desktop's keyboard state machine.
+    pub fn process_scancode(&mut self, scancode: u8) {
+        let event = match self.keyboard.add_byte(scancode) {
+            Ok(Some(event)) => Some(event),
+            _ => None,
+        };
+        if let Some(event) = event {
+            // pc_keyboard 0.7 does not expose modifier state on KeyEvent,
+            // so Ctrl is tracked here from the control-key events themselves
+            match (event.code, event.state) {
+                (KeyCode::LControl, KeyState::Down) | (KeyCode::RControl, KeyState::Down) => {
+                    self.ctrl_down = true
+                }
+                (KeyCode::LControl, KeyState::Up) | (KeyCode::RControl, KeyState::Up) => {
+                    self.ctrl_down = false
+                }
+                _ => {}
+            }
+            let ctrl = self.ctrl_down;
+            let key = self.keyboard.process_keyevent(event);
+            match key {
+                Some(DecodedKey::Unicode(ch)) => self.key_char(ch),
+                Some(DecodedKey::RawKey(code)) => self.key_raw(code, ctrl),
+                None => {}
+            }
+            self.render();
+        }
+    }
+
+    fn key_raw(&mut self, code: KeyCode, ctrl: bool) {
+        if self.menu_open {
+            match code {
+                KeyCode::ArrowUp => {
+                    self.menu_sel = self.menu_sel.saturating_sub(1);
+                }
+                KeyCode::ArrowDown => {
+                    let max = self.filtered_apps().len();
+                    if self.menu_sel < max {
+                        self.menu_sel += 1;
+                    }
+                }
+                KeyCode::Escape => self.close_menu(),
+                _ => {}
+            }
+            return;
+        }
+        if code == KeyCode::Escape {
+            // Esc closes the focused window — one obvious way out.
+            if let Some(idx) = self.focused {
+                self.close_window(idx);
+            }
+        }
+    }
+
+    fn key_char(&mut self, ch: char) {
+        // pc_keyboard's Us104Key layout decodes Escape to Unicode 0x1B,
+        // so ALL Escape handling lives here, not in key_raw
+        if ch == '\x1b' {
+            if self.ctrl_down {
+                // Ctrl+Esc toggles Start (the classic, always discoverable)
+                self.toggle_menu();
+            } else if self.menu_open {
+                self.close_menu();
+            } else if let Some(idx) = self.focused {
+                // Esc closes the focused window — one obvious way out
+                self.close_window(idx);
+            }
+            return;
+        }
+        if self.menu_open {
+            match ch {
+                '\n' => self.launch_selected(),
+                '\u{8}' => {
+                    self.menu_filter.pop();
+                    self.menu_sel = 0;
+                }
+                c if c.is_ascii_graphic() => {
+                    if self.menu_filter.len() < 20 {
+                        for lc in c.to_lowercase() {
+                            self.menu_filter.push(lc);
+                        }
+                        self.menu_sel = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Start menu
+    // ------------------------------------------------------------------
+
+    /// Apps matching the search filter (name, icon word, or description).
+    /// Pure: tests call this without touching the screen.
+    pub fn filtered_apps(&self) -> Vec<AppKind> {
+        let filter = self.menu_filter.trim().to_lowercase();
+        if filter.is_empty() {
+            return AppKind::ALL.to_vec();
+        }
+        AppKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| {
+                format!("{} {} {}", k.name(), k.icon(), k.desc()).to_lowercase().contains(&filter)
+            })
+            .collect()
+    }
+
+    fn toggle_menu(&mut self) {
+        if self.menu_open {
+            self.close_menu();
+        } else {
+            self.open_menu();
+        }
+    }
+
+    fn open_menu(&mut self) {
+        self.menu_filter.clear();
+        self.menu_sel = 0;
+        self.menu_open = true;
+        serial_println!("desktop: start menu open");
+        // Windows 11's Start menu "pops up from the bottom": play a short
+        // slide-up so the click feels acknowledged (UX-RESEARCH §2).
+        let (x, y, w, h) = self.menu_rect();
+        self.render();
+        for grow in 2..=h {
+            self.draw_menu_clipped(x, y + h - grow, w, grow);
+            interrupts::sleep_ms(14);
+        }
+        self.render();
+    }
+
+    fn close_menu(&mut self) {
+        self.menu_open = false;
+        serial_println!("desktop: start menu closed");
+        self.render();
+    }
+
+    /// Geometry of the Start menu: bottom-anchored above the taskbar,
+    /// horizontally centered (Windows 11).
+    fn menu_rect(&self) -> (usize, usize, usize, usize) {
+        let w = 38;
+        let h = 13;
+        let x = (SCREEN_W - w) / 2;
+        let y = BAR_Y - h;
+        (x, y, w, h)
+    }
+
+    fn launch_selected(&mut self) {
+        let apps = self.filtered_apps();
+        if self.menu_sel < apps.len() {
+            let kind = apps[self.menu_sel];
+            self.launch(kind);
+        } else {
+            // the last row is always "Exit to shell"
+            self.close_menu();
+            serial_println!("desktop: exit to shell requested");
+            self.exit_to_shell = true;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // windows
+    // ------------------------------------------------------------------
+
+    /// Opens an app window (single instance per app: launching twice just
+    /// focuses the open one — like taskbar clicks in Windows).
+    pub fn launch(&mut self, kind: AppKind) {
+        self.menu_open = false;
+        if let Some(idx) = self.windows.iter().position(|w| w.kind == kind) {
+            self.raise(idx);
+            serial_println!("desktop: focused open {} window", kind.name());
+            return;
+        }
+        let (w, h) = kind.size();
+        let count = self.windows.len();
+        // cascade new windows so two windows are both visible
+        let x = 2 + (count % 4) * 3;
+        let y = 1 + (count % 4);
+        let x = x.min(SCREEN_W - 1 - w);
+        let y = y.min(BAR_Y - 1 - h);
+        self.windows.push(Window { kind, x, y, w, h });
+        self.focused = Some(self.windows.len() - 1);
+        serial_println!("desktop: opened {} window", kind.name());
+        self.show_toast(&format!("{} opened", kind.name()));
+    }
+
+    fn raise(&mut self, idx: usize) {
+        if idx < self.windows.len() {
+            let w = self.windows.remove(idx);
+            self.windows.push(w);
+            self.focused = Some(self.windows.len() - 1);
+        }
+    }
+
+    fn close_window(&mut self, idx: usize) {
+        if idx < self.windows.len() {
+            let kind = self.windows[idx].kind;
+            self.windows.remove(idx);
+            self.focused = self.windows.len().checked_sub(1);
+            serial_println!("desktop: closed {} window", kind.name());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // mouse
+    // ------------------------------------------------------------------
+
+    /// Polls the PS/2 mouse; renders when anything changed. Click handling:
+    /// taskbar buttons, menu items, window raise/close. Dragging comes with
+    /// phrase 33.
+    pub fn poll_mouse(&mut self) {
+        let m = mouse::state();
+        let now = (m.x, m.y, m.left);
+        let changed = now != self.last_mouse;
+        self.last_mouse = now;
+        let click = m.left && !self.prev_left;
+        self.prev_left = m.left;
+        if click {
+            self.click(m.x as usize, m.y as usize);
+        }
+        if changed {
+            self.render();
+        }
+    }
+
+    fn click(&mut self, cx: usize, cy: usize) {
+        serial_println!("desktop: click at ({}, {})", cx, cy);
+        // 1. taskbar buttons
+        if cy == BAR_Y {
+            for (kind, _, col, w) in taskbar_buttons() {
+                if cx >= col && cx < col + w {
+                    match kind {
+                        TaskKind::Start => self.toggle_menu(),
+                        TaskKind::Search => {
+                            self.menu_filter.clear();
+                            self.menu_sel = 0;
+                            self.open_menu();
+                        }
+                        TaskKind::App(k) => self.launch(k),
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+        // 2. start menu
+        if self.menu_open {
+            let (x, y, w, h) = self.menu_rect();
+            if cx >= x && cx < x + w && cy >= y && cy < y + h {
+                let apps = self.filtered_apps();
+                let row = cy - y;
+                if row >= 3 && row < 3 + apps.len() + 1 {
+                    self.menu_sel = row - 3;
+                    self.launch_selected();
+                }
+                return;
+            }
+            self.close_menu();
+            return;
+        }
+        // 3. windows: topmost first; title-strip click raises, [X] closes
+        for idx in (0..self.windows.len()).rev() {
+            let win = self.windows[idx];
+            if cx >= win.x && cx < win.x + win.w && cy >= win.y && cy < win.y + win.h {
+                if cy == win.y && cx >= win.x + win.w.saturating_sub(4) && cx < win.x + win.w - 2 {
+                    self.close_window(idx);
+                } else {
+                    if self.focused != Some(idx) {
+                        self.raise(idx);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // idle housekeeping
+    // ------------------------------------------------------------------
+
+    /// Called when no input is pending: drives blink and toast expiry.
+    pub fn on_idle(&mut self) {
+        let ticks = interrupts::ticks();
+        let blink = (ticks / BLINK_HALF_PERIOD) % 2;
+        if blink != self.last_blink {
+            self.last_blink = blink;
+            self.render();
+        }
+        if let Some((_, expiry)) = self.toast {
+            if ticks >= expiry {
+                self.toast = None;
+                self.render();
+            }
+        }
+    }
+
+    /// Shows a transient notification (bottom-right, Windows toast style).
+    /// Notifications appear once and disappear — the anti-nag rule from
+    /// UX-RESEARCH §4.
+    pub fn show_toast(&mut self, msg: &str) {
+        let expiry = interrupts::ticks() + 5 * 18;
+        self.toast = Some((String::from(msg), expiry));
+        self.render();
+    }
+
+    // ------------------------------------------------------------------
+    // rendering
+    // ------------------------------------------------------------------
+
+    /// Full repaint: wallpaper, windows, menu, toast, taskbar, cursor.
+    /// Cheap by kernel standards (2000 cells) and immune to artifacts.
+    pub fn render(&mut self) {
+        let t = self.theme;
+        // 1. wallpaper: a 4x4 dotted checker — calm texture, not noise
+        vga::fill(t.wall_bg);
+        for row in (0..BAR_Y).step_by(4) {
+            for col in (0..SCREEN_W).step_by(4) {
+                vga::write_cell(col, row, t.wall_char, t.wall_fg, t.wall_bg);
+            }
+        }
+        // faint brand mark top-left: the desktop belongs to someone
+        vga::write_text_at(1, 0, "rustix", Color::DarkGray, t.wall_bg);
+
+        // 2. windows, bottom to top
+        let count = self.windows.len();
+        for idx in 0..count {
+            self.draw_window(idx);
+        }
+
+        // 3. start menu overlay
+        if self.menu_open {
+            let (x, y, w, h) = self.menu_rect();
+            self.draw_menu_at(x, y, w, h);
+        }
+
+        // 4. toast (transient notification strip, bottom-right)
+        let ticks = interrupts::ticks();
+        if let Some((msg, expiry)) = &self.toast {
+            if ticks < *expiry && !self.menu_open {
+                let text = format!("[ {} ]", msg);
+                let col = SCREEN_W.saturating_sub(text.len() + 1);
+                vga::write_text_at(col, BAR_Y - 2, &text, t.accent_fg, t.accent);
+            }
+        }
+
+        // 5. taskbar
+        self.draw_taskbar();
+
+        // 6. cursor: a blinking block — the desk is alive even at rest
+        let m = mouse::state();
+        if (ticks / BLINK_HALF_PERIOD) % 2 == 0 {
+            vga::write_cell_code(
+                m.x as usize,
+                m.y as usize,
+                0xdb,
+                ColorCode::new(Color::White, Color::Black),
+            );
+        }
+    }
+
+    fn draw_taskbar(&mut self) {
+        let t = self.theme;
+        vga::fill_row(BAR_Y, t.bar_bg);
+        for (kind, label, col, _w) in taskbar_buttons() {
+            let active = match kind {
+                TaskKind::App(k) => self.windows.iter().any(|win| win.kind == k),
+                TaskKind::Start => self.menu_open,
+                TaskKind::Search => false,
+            };
+            let (fg, bg) = if active {
+                (t.accent_fg, t.accent)
+            } else {
+                (t.bar_fg, t.bar_bg)
+            };
+            for (i, b) in label.bytes().enumerate() {
+                vga::write_cell_code(col + i, BAR_Y, b, ColorCode::new(fg, bg));
+            }
+        }
+        // clock on the right: always there, always right (habit loop)
+        let dt = rtc::datetime();
+        let clock = format!(" {:02}:{:02} ", dt.hour, dt.minute);
+        let col = SCREEN_W - clock.len();
+        for (i, b) in clock.bytes().enumerate() {
+            vga::write_cell_code(col + i, BAR_Y, b, ColorCode::new(t.bar_fg, t.bar_bg));
+        }
+    }
+
+    fn draw_window(&mut self, idx: usize) {
+        let t = self.theme;
+        let win = self.windows[idx];
+        let focused = self.focused == Some(idx);
+        // body panel first, then the title strip painted INSIDE the top
+        // border segment (so the border corners stay intact)
+        vga::draw_panel(win.x, win.y, win.w, win.h, "", t.win_fg, t.win_bg);
+        let (fg, bg) = if focused {
+            (t.accent_fg, t.accent)
+        } else {
+            (t.bar_fg, t.bar_bg)
+        };
+        for col in win.x + 1..win.x + win.w - 1 {
+            vga::write_cell_code(col, win.y, b' ', ColorCode::new(fg, bg));
+        }
+        let title = format!(" {} {} ", win.kind.icon(), win.kind.name());
+        for (i, b) in title.bytes().enumerate() {
+            if i + 1 < win.w - 5 {
+                vga::write_cell_code(win.x + 1 + i, win.y, b, ColorCode::new(fg, bg));
+            }
+        }
+        let close = "[X]";
+        let close_col = win.x + win.w - close.len() - 1;
+        for (i, b) in close.bytes().enumerate() {
+            vga::write_cell_code(close_col + i, win.y, b, ColorCode::new(fg, bg));
+        }
+        let cx = win.x + 2;
+        let cy = win.y + 2;
+        match win.kind {
+            AppKind::About => self.draw_about(cx, cy, win.w, win.h),
+            _ => {
+                vga::write_text_at(
+                    cx,
+                    cy,
+                    &format!("The {} app lands in phrase 34.", win.kind.name()),
+                    t.win_fg,
+                    t.win_bg,
+                );
+                vga::write_text_at(
+                    cx,
+                    cy + 1,
+                    "Esc closes this window.",
+                    Color::DarkGray,
+                    t.win_bg,
+                );
+            }
+        }
+    }
+
+    fn draw_about(&mut self, cx: usize, cy: usize, w: usize, h: usize) {
+        let t = self.theme;
+        let lines = [
+            format!("Rustix v{} - a tiny OS in Rust.", crate::VERSION),
+            format!("{} phrases, one commit each.", crate::PHRASES.len()),
+            format!("Processes: {} | PCI: {}", crate::proc::count(), crate::pci::scan().len()),
+            String::from("Windows taught defaults;"),
+            String::from("Linux taught freedom."),
+            String::from("We copied the first and"),
+            String::from("refused the dark patterns."),
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            if i + 2 <= h.saturating_sub(2) && line.len() <= w - 4 {
+                vga::write_text_at(cx, cy + i, line, t.win_fg, t.win_bg);
+            }
+        }
+    }
+
+    fn draw_menu_at(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let t = self.theme;
+        vga::draw_panel(x, y, w, h, " Start ", t.accent_fg, t.menu_bg);
+        // search row with a blinking caret (feedback that typing lands here)
+        let blink_on = (interrupts::ticks() / BLINK_HALF_PERIOD) % 2 == 0;
+        let caret = if blink_on { 0xdb } else { b' ' };
+        let search = format!(" Search: {} ", self.menu_filter);
+        for (i, b) in search.bytes().enumerate() {
+            vga::write_cell_code(
+                x + 2 + i,
+                y + 1,
+                b,
+                ColorCode::new(t.win_fg, t.menu_bg),
+            );
+        }
+        vga::write_cell_code(
+            x + 2 + search.len(),
+            y + 1,
+            caret,
+            ColorCode::new(t.accent_fg, t.menu_bg),
+        );
+        // app rows
+        let apps = self.filtered_apps();
+        for (row, kind) in apps.iter().enumerate() {
+            let selected = row == self.menu_sel;
+            let (fg, bg) = if selected {
+                (t.accent_fg, t.accent)
+            } else {
+                (t.win_fg, t.menu_bg)
+            };
+            let text = format!(" {} {:<9}{}", kind.icon(), kind.name(), kind.desc());
+            for (i, b) in text.bytes().enumerate() {
+                vga::write_cell_code(x + 1 + i, y + 3 + row, b, ColorCode::new(fg, bg));
+            }
+        }
+        // always-last row: the way back to the shell (never hide the exit)
+        let shell_selected = self.menu_sel == apps.len();
+        let (fg, bg) = if shell_selected {
+            (t.accent_fg, t.accent)
+        } else {
+            (t.win_fg, t.menu_bg)
+        };
+        let text = format!(" [_] {:<9}{}", "Shell", "exit to the shell");
+        for (i, b) in text.bytes().enumerate() {
+            vga::write_cell_code(x + 1 + i, y + 3 + apps.len(), b, ColorCode::new(fg, bg));
+        }
+        // hint footer
+        let hint = "arrows + enter launch | esc closes";
+        vga::write_text_at(x + 2, y + h - 1, hint, Color::DarkGray, t.menu_bg);
+    }
+
+    /// Slide-up animation helper: draws a clipped menu of `clip_h` rows.
+    fn draw_menu_clipped(&mut self, x: usize, y: usize, w: usize, clip_h: usize) {
+        let t = self.theme;
+        if clip_h >= 3 {
+            vga::draw_panel(x, y, w, clip_h, " Start ", t.accent_fg, t.menu_bg);
+        }
+    }
+
+
+}
+
+// ----------------------------------------------------------------------
+// splash: the boot animation (startup support, not vanity)
+// ----------------------------------------------------------------------
+
+/// Animated boot splash: brand moment + staged progress, then straight to
+/// the desktop. Under two seconds total — boot must feel instant.
+pub fn splash() {
+    use Color::*;
+    vga::fill(Black);
+
+    let logo = [
+        "        _ _ _   _  _      ",
+        "  _ __ (_) | | | (_)_ __ ",
+        " | '_ \\| | | | | | '_ \\",
+        " | |_) | | | |_| | | | | |",
+        " | .__/|_._|\\__, |_|_| |_|",
+        " |_|        |___/         ",
+    ];
+    let x = (SCREEN_W - logo[0].len()) / 2;
+    for (i, row) in logo.iter().enumerate() {
+        vga::write_text_at(x, 4 + i, row, LightBlue, Black);
+    }
+    let sub = format!("v{} - {} phrases, one commit at a time", crate::VERSION, crate::PHRASES.len());
+    vga::write_text_at((SCREEN_W - sub.len()) / 2, 11, &sub, DarkGray, Black);
+
+    let stages: [(&str, usize); 5] = [
+        ("probing devices", 18),
+        ("mounting filesystem", 42),
+        ("starting init", 64),
+        ("composing desktop", 86),
+        ("welcome", 100),
+    ];
+    let spinner = b"\\|/-";
+    let mut frame: usize = 0;
+    let mut pct: usize = 0;
+    for (msg, target) in stages {
+        while pct < target {
+            pct += 3;
+            if pct > target {
+                pct = target;
+            }
+            vga::draw_progress(20, 14, 40, pct, Cyan, Black);
+            vga::write_cell_code(
+                17,
+                14,
+                spinner[frame % spinner.len()],
+                ColorCode::new(LightBlue, Black),
+            );
+            let pad = format!("{:<26}", msg);
+            vga::write_text_at(20, 16, &pad, LightGray, Black);
+            frame += 1;
+            interrupts::sleep_ms(25);
+        }
+    }
+    vga::write_text_at(
+        (SCREEN_W - 28) / 2,
+        18,
+        "starting the Rustix desktop...",
+        Cyan,
+        Black,
+    );
+    interrupts::sleep_ms(200);
+}
+
+// ----------------------------------------------------------------------
+// on-metal tests (logic only; render paths need a screen)
+// ----------------------------------------------------------------------
+
+#[test_case]
+fn test_taskbar_buttons_fit_and_ordered() {
+    let buttons = taskbar_buttons();
+    assert_eq!(buttons.len(), 5);
+    assert_eq!(buttons[0].0, TaskKind::Start);
+    // buttons sit side by side (col[i] + w[i] == col[i+1]), fully on screen
+    // and clear of the clock area on the right
+    for pair in buttons.windows(2) {
+        assert_eq!(pair[0].2 + pair[0].3, pair[1].2);
+    }
+    for (.., col, w) in &buttons {
+        assert!(col + w <= SCREEN_W - 10, "cluster must stay clear of the clock");
+    }
+}
+
+#[test_case]
+fn test_launch_is_single_instance_and_focuses() {
+    let mut d = Desktop::new();
+    d.launch(AppKind::Files);
+    assert_eq!(d.windows.len(), 1);
+    d.launch(AppKind::Monitor);
+    assert_eq!(d.windows.len(), 2);
+    d.launch(AppKind::Files);
+    assert_eq!(d.windows.len(), 2, "second Files launch must not open a second window");
+    let top = d.focused.unwrap();
+    assert_eq!(d.windows[top].kind, AppKind::Files, "re-launch focuses the existing window");
+}
+
+#[test_case]
+fn test_close_window_focuses_next() {
+    let mut d = Desktop::new();
+    d.launch(AppKind::Files);
+    d.launch(AppKind::About);
+    d.launch(AppKind::Notes);
+    assert_eq!(d.windows.len(), 3);
+    d.close_window(2);
+    assert_eq!(d.windows.len(), 2);
+    assert_eq!(d.focused, Some(1), "closing the top window focuses the next one");
+    d.close_window(0);
+    d.close_window(0);
+    assert_eq!(d.windows.len(), 0);
+    assert_eq!(d.focused, None);
+}
+
+#[test_case]
+fn test_start_menu_filter() {
+    let mut d = Desktop::new();
+    d.menu_filter.clear();
+    assert_eq!(d.filtered_apps().len(), AppKind::ALL.len());
+    d.menu_filter = String::from("file");
+    let apps = d.filtered_apps();
+    assert_eq!(apps, vec![AppKind::Files]);
+    d.menu_filter = String::from("zzz");
+    assert!(d.filtered_apps().is_empty(), "no match must yield an empty list");
+    d.menu_filter = String::from("persist");
+    assert!(
+        d.filtered_apps().contains(&AppKind::Notes),
+        "descriptions match too (Notes: 'a scratchpad that persists')"
+    );
+}
+
+#[test_case]
+fn test_exit_to_shell_flag() {
+    let mut d = Desktop::new();
+    d.menu_open = true;
+    d.menu_sel = 0;
+    d.exit_to_shell = false;
+    // select the shell row (last) and press enter via launch_selected
+    d.menu_sel = AppKind::ALL.len();
+    d.launch_selected();
+    assert!(d.exit_to_shell, "choosing Shell must request the shell");
+    assert!(!d.menu_open, "menu must close on exit");
+}

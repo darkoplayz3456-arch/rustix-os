@@ -39,6 +39,8 @@ pub struct Shell {
     hist_index: Option<usize>,
     mode: Mode,
     edit: Option<EditSession>,
+    /// Set by the `desktop` command; the main loop reads and resets it.
+    desktop_request: bool,
 }
 
 impl Shell {
@@ -55,7 +57,13 @@ impl Shell {
             hist_index: None,
             mode: Mode::Shell,
             edit: None,
+            desktop_request: false,
         }
+    }
+
+    /// Takes the pending desktop request (set by the `desktop` command).
+    pub fn take_desktop_request(&mut self) -> bool {
+        core::mem::replace(&mut self.desktop_request, false)
     }
 
     /// Feeds one raw scancode into the shell (decoding happens here so the
@@ -104,7 +112,10 @@ impl Shell {
                     print!("{}", c);
                 }
             }
-            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Escape)) => {
+            // pc_keyboard's Us104Key decodes Esc to Unicode 0x1B (not
+            // RawKey(Escape)), so both spellings must be handled here
+            Some(DecodedKey::RawKey(pc_keyboard::KeyCode::Escape))
+            | Some(DecodedKey::Unicode('\x1b')) => {
                 println!();
                 println!("edit: discarded (Esc).");
                 self.mode = Mode::Shell;
@@ -347,7 +358,7 @@ impl Shell {
             }
             "uname" => {
                 println!(
-                    "Rustix rustix {} x86_64 no_std (softfloat, 20 phrases)",
+                    "Rustix rustix {} x86_64 no_std (softfloat)",
                     crate::VERSION
                 );
             }
@@ -394,6 +405,10 @@ impl Shell {
                 }
             }
             "edit" => self.cmd_edit(args),
+            "desktop" => {
+                println!("entering the home screen (Ctrl+Esc opens Start)...");
+                self.desktop_request = true;
+            },
             "mouse" => {
                 let m = crate::mouse::state();
                 println!(
@@ -547,18 +562,20 @@ impl Shell {
         println!("  pwd / cd / ls     where am I / go there / list a directory");
         println!("  mkdir / touch     create a directory / create an empty file");
         println!("  ps / spawn / kill list processes / create one / stop one");
+        println!("  desktop           return to the home screen (the GUI)");
         println!("  reboot / poweroff / halt   leave politely");
-        println!("  phrases           the 20 phrases this kernel was built with");
+        println!("  phrases           the phrases this kernel was built with");
         println!("  about             what this kernel is and how it was built");
     }
 
     /// Kernel self-description.
     fn cmd_about(&self) {
         println!("Rustix v{} - a tiny operating system kernel written in Rust.", crate::VERSION);
-        println!("Boots from its own disk image, runs a VGA console, PS/2 keyboard,");
+        println!("Boots from its own disk image into a home screen with a taskbar,");
+        println!("a Start menu and apps; underneath: VGA console, PS/2 keyboard,");
         println!("PIT timer, PIC interrupts, a free-list heap, an in-memory");
         println!("filesystem, a process table, and this shell.");
-        println!("Built slowly, one phrase per commit, 20 phrases in total.");
+        println!("Built slowly, one phrase per commit, {} phrases so far.", crate::PHRASES.len());
     }
 }
 

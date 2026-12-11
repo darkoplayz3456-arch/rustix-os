@@ -11,7 +11,6 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use bootloader::{BootInfo, entry_point};
 use core::panic::PanicInfo;
 use rustix::println;
@@ -79,11 +78,50 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     #[cfg(test)]
     test_main();
 
-    shell.show_prompt();
+    // Phrase 32: boot to the home screen, not a prompt. The splash is the
+    // startup animation (staged progress, under two seconds), then the
+    // desktop takes over; the shell stays one Start-menu click away.
+    rustix::desktop::splash();
+    let mut desktop = rustix::desktop::Desktop::new();
+    desktop.enter();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Frontend {
+        Desktop,
+        Shell,
+    }
+    let mut frontend = Frontend::Desktop;
     loop {
-        match rustix::input::pop_scancode() {
-            Some(scancode) => shell.process_scancode(scancode),
-            None => hlt(),
+        match frontend {
+            Frontend::Desktop => {
+                desktop.poll_mouse();
+                match rustix::input::pop_scancode() {
+                    Some(scancode) => desktop.process_scancode(scancode),
+                    None => {
+                        desktop.on_idle();
+                        hlt();
+                    }
+                }
+                if desktop.exit_to_shell {
+                    desktop.exit_to_shell = false;
+                    rustix::vga::clear_screen(rustix::vga::Color::Black, rustix::vga::Color::Black);
+                    println!("rustix shell - type 'desktop' for the home screen, 'help' for commands");
+                    shell.show_prompt();
+                    frontend = Frontend::Shell;
+                }
+            }
+            Frontend::Shell => {
+                match rustix::input::pop_scancode() {
+                    Some(scancode) => {
+                        shell.process_scancode(scancode);
+                        if shell.take_desktop_request() {
+                            desktop.enter();
+                            frontend = Frontend::Desktop;
+                        }
+                    }
+                    None => hlt(),
+                }
+            }
         }
     }
 }

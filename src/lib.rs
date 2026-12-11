@@ -13,6 +13,7 @@
 #![reexport_test_harness_main = "test_main"]
 
 pub mod cpu;
+pub mod desktop;
 pub mod fs;
 pub mod gdt;
 pub mod heap;
@@ -27,6 +28,7 @@ pub mod rng;
 pub mod rtc;
 pub mod serial;
 pub mod shell;
+pub mod theme;
 pub mod vga;
 
 extern crate alloc;
@@ -34,11 +36,11 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 /// Kernel version, bumped with every phrase.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.2.1";
 
 /// The phrases this kernel was built with, one per commit, in order.
 /// Booting logs them; `phrases` lists them in the shell.
-pub const PHRASES: [(&str, &str); 31] = [
+pub const PHRASES: [(&str, &str); 32] = [
     ("01", "Every OS begins as a program that refuses to crash."),
     ("02", "If you can write one byte to a screen, you can write a line."),
     ("03", "The serial port is the kernel's window into the world."),
@@ -70,6 +72,7 @@ pub const PHRASES: [(&str, &str); 31] = [
     ("29", "Colors are the kernel's first UI toolkit."),
     ("30", "The mouse completes the desk."),
     ("31", "A release is a promise kept."),
+    ("32", "The desktop is the home screen: one click to everything."),
 ];
 
 /// Brings the kernel to a state where CPU exceptions and hardware
